@@ -1350,6 +1350,9 @@ mod win {
         old: HGDIOBJ,
         bits: *mut u8,
         frame_ms: u32,
+        /// the displays are off, or the PC is locked: nothing to draw for (unless a browser source is watching)
+        screen_off: bool,
+        locked: bool,
         first_poll: bool,
         last_frame: Vec<u8>,
         last_status: String,
@@ -1470,12 +1473,31 @@ mod win {
             self.extras(&lines, top.as_ref(), t);
             sessions::sweep(&self.status, sessions::now());
             self.helpers(t);
-            // a gentle frame rate whatever has the focus: smooth enough while typing, lighter while napping
-            let ms = if self.scene.busy || self.scene.ticker.is_some() { 33 } else { 66 };
-            if ms != self.frame_ms {
-                self.frame_ms = ms;
-                // a little slack lets Windows fold the tick into other wake-ups
-                unsafe { SetCoalescableTimer(self.hwnd, FRAME, ms, None, ms / 8) };
+            self.pace();
+        }
+
+        /// Nobody can see the kitten: the displays are off or the PC is locked, and no browser source is watching.
+        fn unseen(&self) -> bool {
+            (self.screen_off || self.locked) && !stream::wanted()
+        }
+
+        /// The frame rate: smooth enough while typing or while the LED sign plays, lighter while napping, and no
+        /// frames at all while nobody can see the kitten.
+        fn pace(&mut self) {
+            let ms = if self.unseen() { 0 } else if self.scene.busy || self.scene.ticker.is_some() { 33 } else { 66 };
+            if ms == self.frame_ms {
+                return;
+            }
+            let waking = self.frame_ms == 0;
+            self.frame_ms = ms;
+            if ms == 0 {
+                unsafe { KillTimer(self.hwnd, FRAME) };
+                return;
+            }
+            // a little slack lets Windows fold the tick into other wake-ups
+            unsafe { SetCoalescableTimer(self.hwnd, FRAME, ms, None, ms / 8) };
+            if waking {
+                self.frame();
             }
         }
 
@@ -1551,8 +1573,8 @@ mod win {
                 self.stats.sample();
             }
             let track = music.then(media::now).flatten();
-            // the analyzer listens to the playing app alone
-            viz::follow(track.as_ref().map_or("", |k| k.app.as_str()));
+            // the analyzer listens to the playing app alone, and only while the kitten can be seen
+            viz::follow(track.as_ref().filter(|_| !self.unseen()).map_or("", |k| k.app.as_str()));
             // the DJ ticker under the desk shows it busy or napping
             self.scene.ticker = track.as_ref().map(|k| scene::Ticker {
                 title: k.title.clone(),
@@ -1750,8 +1772,31 @@ mod win {
     }
 
     pub(crate) fn setting(key: &str) -> Option<String> {
-        let text = std::fs::read_to_string(settings_path()?).ok()?;
+        let text = settings_text()?;
         text.lines().find_map(|l| l.trim().strip_prefix(key)?.trim_start().strip_prefix('=').map(|v| v.trim().to_string()))
+    }
+
+    thread_local! {
+        /// the ini's text and when it was last written: read again only when it changes
+        static SETTINGS: RefCell<Option<(std::time::SystemTime, u64, std::rc::Rc<String>)>> = const { RefCell::new(None) };
+        static SETTINGS_PATH: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
+
+    fn settings_text() -> Option<std::rc::Rc<String>> {
+        let path = SETTINGS_PATH.with(|p| p.borrow_mut().get_or_insert_with(|| settings_path().unwrap_or_default()).clone());
+        let meta = std::fs::metadata(&path).ok()?;
+        let stamp = (meta.modified().ok()?, meta.len());
+        SETTINGS.with(|s| {
+            let mut s = s.borrow_mut();
+            if let Some((m, l, text)) = s.as_ref() {
+                if (*m, *l) == stamp {
+                    return Some(text.clone());
+                }
+            }
+            let text = std::rc::Rc::new(std::fs::read_to_string(&path).ok()?);
+            *s = Some((stamp.0, stamp.1, text.clone()));
+            Some(text)
+        })
     }
 
     pub(crate) fn save_setting(key: &str, value: &str) {
@@ -1772,6 +1817,8 @@ mod win {
         if let Err(e) = std::fs::write(&p, lines.join("\n") + "\n") {
             log(&format!("could not save {}: {e}", p.display()));
         }
+        // read it fresh next time, whatever the clock's resolution
+        SETTINGS.with(|s| *s.borrow_mut() = None);
     }
 
     thread_local! {
@@ -2260,6 +2307,39 @@ mod win {
                 with_app(|a| if wp == FRAME { a.frame() } else { a.poll() });
                 0
             }
+            WM_POWERBROADCAST if wp as u32 == PBT_POWERSETTINGCHANGE && lp != 0 => {
+                use windows_sys::Win32::System::Power::POWERBROADCAST_SETTING;
+                use windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+                let s = &*(lp as *const POWERBROADCAST_SETTING);
+                let g = &s.PowerSetting;
+                let display = g.data1 == GUID_CONSOLE_DISPLAY_STATE.data1
+                    && g.data2 == GUID_CONSOLE_DISPLAY_STATE.data2
+                    && g.data3 == GUID_CONSOLE_DISPLAY_STATE.data3
+                    && g.data4 == GUID_CONSOLE_DISPLAY_STATE.data4;
+                if display && s.DataLength >= 1 {
+                    // 0 off, 1 on, 2 dimmed (still seen)
+                    let off = s.Data[0] == 0;
+                    with_app(|a| {
+                        a.screen_off = off;
+                        a.pace();
+                    });
+                }
+                1
+            }
+            WM_WTSSESSION_CHANGE => {
+                let locked = match wp as u32 {
+                    WTS_SESSION_LOCK => Some(true),
+                    WTS_SESSION_UNLOCK => Some(false),
+                    _ => None,
+                };
+                if let Some(locked) = locked {
+                    with_app(|a| {
+                        a.locked = locked;
+                        a.pace();
+                    });
+                }
+                0
+            }
             WM_UPDATE_READY => {
                 apply_update(hwnd);
                 0
@@ -2520,6 +2600,8 @@ mod win {
                 old,
                 bits,
                 frame_ms: 0,
+                screen_off: false,
+                locked: false,
                 first_poll: true,
                 last_frame: Vec::new(),
                 last_status: String::new(),
@@ -2555,6 +2637,14 @@ mod win {
             APP.with(|a| *a.borrow_mut() = Some(app));
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             SetTimer(hwnd, POLL, 2000, None);
+            // told when the displays turn off and on and when the PC locks, to stop drawing meanwhile
+            {
+                use windows_sys::Win32::System::Power::RegisterPowerSettingNotification;
+                use windows_sys::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
+                use windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+                RegisterPowerSettingNotification(hwnd, &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
+                WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+            }
             // out of context: the callback runs on this thread, from the message loop below
             {
                 use windows_sys::Win32::UI::Accessibility::SetWinEventHook;

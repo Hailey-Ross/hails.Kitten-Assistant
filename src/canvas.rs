@@ -2,7 +2,7 @@
 //! scaled to the screen, plus simple text drawing with fontdue.
 
 use tiny_skia::{
-    FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform,
+    FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,6 +92,19 @@ impl<'a> Canvas<'a> {
         };
         m.fill_path(p, FillRule::Winding, true, self.ts);
         self.clip = Some(m);
+    }
+
+    /// Copy a layer drawn with its top-left corner at design (x, y) (a canvas made with `new_at(layer, sc,
+    /// -floor(x * sc), -floor(y * sc))`) back to that spot, through the clip.
+    pub fn blit(&mut self, layer: &Pixmap, x: f32, y: f32) {
+        self.blit_shifted(layer, x, y, 0.0);
+    }
+
+    /// `blit`, moved `dx` design units to the left (rounded to whole pixels).
+    pub fn blit_shifted(&mut self, layer: &Pixmap, x: f32, y: f32, dx: f32) {
+        let px = (x * self.sc).floor() - (dx * self.sc).round() + self.ox;
+        let py = (y * self.sc).floor() + self.oy;
+        self.pix.draw_pixmap(px as i32, py as i32, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), self.clip.as_ref());
     }
 
     /// Text at design coordinates (x, baseline), size in design pixels.

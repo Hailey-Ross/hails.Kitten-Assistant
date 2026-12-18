@@ -202,14 +202,13 @@ unsafe fn listen(pid: u32, app: &str) -> windows_core::Result<()> {
     };
     client.Initialize(
         AUDCLNT_SHAREMODE_SHARED,
-        AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-        200_000,
+        AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+        // room for 100 ms: read about 30 times a second, never more often than the bars are drawn
+        1_000_000,
         0,
         &fmt,
         None,
     )?;
-    let ready = Event::new()?;
-    client.SetEventHandle(windows::Win32::Foundation::HANDLE(ready.0))?;
     let capture: IAudioCaptureClient = client.GetService()?;
     client.Start()?;
     STAGE.store(1, Ordering::SeqCst);
@@ -222,7 +221,7 @@ unsafe fn listen(pid: u32, app: &str) -> windows_core::Result<()> {
     let (mut levels, mut peaks, mut hold) = ([0.0f32; BANDS], [0.0f32; BANDS], [0.0f32; BANDS]);
     let mut gain = -60.0f32;
     let result = loop {
-        ready.wait(100);
+        std::thread::sleep(Duration::from_millis(33));
         // read every packet waiting
         let mut failed = None;
         loop {

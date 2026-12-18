@@ -183,23 +183,124 @@ fn dots(c: &mut Canvas, pts: &[(f32, f32)], r: f32, col: Rgba) {
     }
 }
 
+/// The sign's drawings that seldom change, kept between frames for the scale they were drawn at: the box with every
+/// dot unlit, and the lit dots of the whole strip (redrawn when its text changes, about once a second for the time).
+pub(super) struct SignCache {
+    sc: f32,
+    face: Pixmap,
+    key: String,
+    /// the strip's lit dots, then its first COLS columns again, so any window of COLS columns is one piece of it
+    lit: Pixmap,
+    len: usize,
+}
+
+/// Where the cached layers start, in design units (a little outside what they cover, for outlines and glows).
+const FACE_AT: (f32, f32) = (BOX.0 - 2.0, BOX.1 - 2.0);
+const LIT_AT: (f32, f32) = (MX - 2.5, MY - 2.5);
+
+/// An empty layer for a design area w x h at scale `sc` (with a pixel to spare at each edge).
+fn layer(w: f32, h: f32, sc: f32) -> Option<Pixmap> {
+    Pixmap::new((w * sc).ceil() as u32 + 2, (h * sc).ceil() as u32 + 2)
+}
+
+/// A canvas drawing into a layer whose top-left corner is design (x, y); `Canvas::blit` puts it back there.
+fn layer_canvas(pm: &mut Pixmap, x: f32, y: f32, sc: f32) -> Canvas<'_> {
+    Canvas::new_at(pm, sc, -(x * sc).floor(), -(y * sc).floor())
+}
+
+/// The box, its face, the divider and every dot unlit.
+fn draw_face(sc: f32) -> Option<Pixmap> {
+    let (bx, by, bw, bh) = BOX;
+    let mut pm = layer(bw + 4.0, bh + 4.0, sc)?;
+    let c = &mut layer_canvas(&mut pm, FACE_AT.0, FACE_AT.1, sc);
+    // a dark metal bezel round a black face, a thin divider between the analyzer and the text
+    c.blob(&rrect(bx, by, bw, bh, 5.0), Rgba::rgb(40, 38, 48));
+    c.stroke(&line(bx + 5.0, by + 1.6, bx + bw - 5.0, by + 1.6), WHITE.fade(0.18), 1.0);
+    let (fx, fy, fw, fh) = FACE;
+    c.fill(&rrect(fx, fy, fw, fh, 3.0), Rgba::rgb(10, 9, 13));
+    c.stroke(&line(MX - 4.0, fy + 2.0, MX - 4.0, fy + fh - 2.0), Rgba::rgb(40, 38, 48), 1.0);
+    let grid: Vec<(f32, f32)> =
+        (0..COLS).flat_map(|x| (0..ROWS).map(move |r| (MX + x as f32 * PITCH, MY + r as f32 * PITCH))).collect();
+    dots(c, &grid, 1.0, UNLIT);
+    let row: Vec<(f32, f32)> = (0..COLS).map(|x| (MX + x as f32 * PITCH, PROGRESS_Y)).collect();
+    dots(c, &row, 0.7, UNLIT);
+    // the analyzer's segments, dark
+    for i in 0..BARS {
+        for j in 0..SEGS {
+            let col = if j < 5 { GREEN } else if j < 7 { SAND } else { RED };
+            c.fill(&rrect(EQ_X + i as f32 * 6.0, EQ_BOTTOM - 2.0 - j as f32 * 3.0, 4.0, 2.0, 0.0), col.fade(0.13));
+        }
+    }
+    Some(pm)
+}
+
+/// The pieces laid out as columns of dots (bits, piece), a diamond between them.
+fn strip(font: Option<&fontdue::Font>, pieces: &[(String, Rgba)]) -> Vec<(u8, usize)> {
+    let mut strip = Vec::new();
+    for (pi, (s, _)) in pieces.iter().enumerate() {
+        for ch in s.chars() {
+            for col in glyph(font, ch) {
+                strip.push((col, pi));
+            }
+            strip.push((0, pi));
+        }
+        strip.extend([(0, pi); 3]);
+        strip.extend(DIAMOND.iter().map(|&b| (b, usize::MAX)));
+        strip.extend([(0, pi); 4]);
+    }
+    strip
+}
+
+/// Every lit dot of the strip, then its first COLS columns again.
+fn draw_lit(strip: &[(u8, usize)], pieces: &[(String, Rgba)], sc: f32) -> Option<Pixmap> {
+    let n = strip.len() + COLS;
+    let mut pm = layer(n as f32 * PITCH + 5.0, ROWS as f32 * PITCH + 5.0, sc)?;
+    let c = &mut layer_canvas(&mut pm, LIT_AT.0, LIT_AT.1, sc);
+    let mut on: Vec<Vec<(f32, f32)>> = vec![Vec::new(); pieces.len() + 1];
+    for x in 0..n {
+        let (bits, pi) = strip[x % strip.len()];
+        for r in 0..ROWS {
+            if bits >> r & 1 == 1 {
+                on[pi.min(pieces.len())].push((MX + x as f32 * PITCH, MY + r as f32 * PITCH));
+            }
+        }
+    }
+    for (g, pts) in on.iter().enumerate() {
+        let col = pieces.get(g).map_or(Rgba::rgb(220, 220, 235), |p| p.1);
+        // a soft glow, the lit dot, a hot center
+        dots(c, pts, 1.9, col.fade(0.22));
+        dots(c, pts, 1.15, col);
+        dots(c, pts, 0.45, WHITE.fade(0.55));
+    }
+    Some(pm)
+}
+
 impl Scene {
     pub(super) fn ticker(&self, c: &mut Canvas, t: f64) {
         let Some(k) = self.ticker.as_ref() else { return };
         let tf = t as f32;
-        // the box: a dark metal bezel round a black face, a thin divider between the analyzer and the text
-        let (bx, by, bw, bh) = BOX;
-        c.blob(&rrect(bx, by, bw, bh, 5.0), Rgba::rgb(40, 38, 48));
-        c.stroke(&line(bx + 5.0, by + 1.6, bx + bw - 5.0, by + 1.6), WHITE.fade(0.18), 1.0);
-        let (fx, fy, fw, fh) = FACE;
-        c.fill(&rrect(fx, fy, fw, fh, 3.0), Rgba::rgb(10, 9, 13));
-        c.stroke(&line(MX - 4.0, fy + 2.0, MX - 4.0, fy + fh - 2.0), Rgba::rgb(40, 38, 48), 1.0);
+        let sc = c.sc;
+        let pieces = k.pieces(t);
+        let key: String = pieces.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join("\u{1}");
+        let mut cache = self.sign_cache.borrow_mut();
+        if cache.as_ref().map_or(true, |s| s.sc != sc) {
+            let Some(face) = draw_face(sc) else { return };
+            *cache = Some(SignCache { sc, face, key: String::new(), lit: Pixmap::new(1, 1).unwrap(), len: 1 });
+        }
+        let Some(sign) = cache.as_mut() else { return };
+        if sign.key != key {
+            let font = self.regular.as_ref().or(self.bold.as_ref());
+            let s = strip(font, &pieces);
+            let Some(lit) = draw_lit(&s, &pieces, sc) else { return };
+            sign.lit = lit;
+            sign.len = s.len().max(1);
+            sign.key = key;
+        }
+        c.blit(&sign.face, FACE_AT.0, FACE_AT.1);
 
         // the spectrum analyzer: segments light from the bottom, green, then yellow, then red, each bar with a peak
         // cap that holds and then falls
-        let seg_col = |j: usize| if j < 5 { GREEN } else if j < 7 { SAND } else { RED };
         let mut lit: Vec<Vec<(f32, f32)>> = vec![Vec::new(); 3];
-        let mut dim: Vec<Vec<(f32, f32)>> = vec![Vec::new(); 3];
         let mut caps = Vec::new();
         for i in 0..BARS {
             let (lv, peak) = match &k.levels {
@@ -217,13 +318,10 @@ impl Scene {
             let x = EQ_X + i as f32 * 6.0;
             for j in 0..SEGS {
                 let y = EQ_BOTTOM - 2.0 - j as f32 * 3.0;
-                let band = if j < 5 { 0 } else if j < 7 { 1 } else { 2 };
                 if j < n {
-                    lit[band].push((x, y));
+                    lit[if j < 5 { 0 } else if j < 7 { 1 } else { 2 }].push((x, y));
                 } else if j + 1 == cap {
                     caps.push((x, y));
-                } else {
-                    dim[band].push((x, y));
                 }
             }
         }
@@ -239,64 +337,26 @@ impl Scene {
                 c.fill(&p, col);
             }
         };
-        for (band, j) in [(0, 0), (1, 5), (2, 7)] {
-            seg(c, &dim[band], seg_col(j).fade(0.13));
-            seg(c, &lit[band], seg_col(j));
+        for (band, col) in [(0, GREEN), (1, SAND), (2, RED)] {
+            seg(c, &lit[band], col);
         }
         seg(c, &caps, WHITE.fade(0.9));
 
-        // the dot matrix: the pieces laid out as columns of dots with a diamond between them, stepped one column at a
-        // time
-        let font = self.regular.as_ref().or(self.bold.as_ref());
-        let pieces = k.pieces(t);
-        let mut strip: Vec<(u8, usize)> = Vec::new();
-        for (pi, (s, _)) in pieces.iter().enumerate() {
-            for ch in s.chars() {
-                for col in glyph(font, ch) {
-                    strip.push((col, pi));
-                }
-                strip.push((0, pi));
-            }
-            strip.extend([(0, pi); 3]);
-            strip.extend(DIAMOND.iter().map(|&b| (b, usize::MAX)));
-            strip.extend([(0, pi); 4]);
-        }
-        let len = strip.len().max(1);
-        let off = ((t - k.since).max(0.0) * STEP) as usize % len;
-        let mut on: Vec<Vec<(f32, f32)>> = vec![Vec::new(); pieces.len() + 1];
-        let mut off_dots = Vec::with_capacity(COLS * ROWS);
-        for x in 0..COLS {
-            let (bits, pi) = strip[(off + x) % len];
-            let group = pi.min(pieces.len());
-            for r in 0..ROWS {
-                let pt = (MX + x as f32 * PITCH, MY + r as f32 * PITCH);
-                if bits >> r & 1 == 1 {
-                    on[group].push(pt);
-                } else {
-                    off_dots.push(pt);
-                }
-            }
-        }
-        dots(c, &off_dots, 1.0, UNLIT);
-        for (g, pts) in on.iter().enumerate() {
-            let col = pieces.get(g).map_or(Rgba::rgb(220, 220, 235), |p| p.1);
-            // a soft glow, the lit dot, a hot center
-            dots(c, pts, 1.9, col.fade(0.22));
-            dots(c, pts, 1.15, col);
-            dots(c, pts, 0.45, WHITE.fade(0.55));
-        }
+        // the dot matrix: the cached strip slid along one column of dots at a time, seen through the matrix
+        let off = ((t - k.since).max(0.0) * STEP) as usize % sign.len;
+        c.clip(Some(&rrect(MX - 2.5, MY - 2.5, COLS as f32 * PITCH, ROWS as f32 * PITCH + 2.0, 0.0)));
+        c.blit_shifted(&sign.lit, LIT_AT.0, LIT_AT.1, off as f32 * PITCH);
+        c.clip(None);
 
         // how far into the song: a row of small dots that fill from the left
         if k.len > 0.0 {
             let f = (k.pos_at(t) / k.len).clamp(0.0, 1.0);
-            let filled = (f * COLS as f32).round() as usize;
-            let row: Vec<(f32, f32)> = (0..COLS).map(|x| (MX + x as f32 * PITCH, PROGRESS_Y)).collect();
-            dots(c, &row[filled.min(COLS)..], 0.7, UNLIT);
-            dots(c, &row[..filled.min(COLS)], 0.8, AMBER.fade(0.85));
+            let filled = ((f * COLS as f32).round() as usize).min(COLS);
+            let row: Vec<(f32, f32)> = (0..filled).map(|x| (MX + x as f32 * PITCH, PROGRESS_Y)).collect();
+            dots(c, &row, 0.8, AMBER.fade(0.85));
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

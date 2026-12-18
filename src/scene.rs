@@ -794,6 +794,8 @@ pub struct Scene {
     pub nap_view: Option<NapView>,
     /// the song playing, on the DJ ticker under the desk (right-click > Extras > Now playing)
     pub ticker: Option<Ticker>,
+    /// the LED sign's drawings kept between frames
+    sign_cache: std::cell::RefCell<Option<ticker::SignCache>>,
 }
 
 /// The napping screen's other looks.
@@ -818,6 +820,7 @@ impl Scene {
         Scene {
             nap_view: None,
             ticker: None,
+            sign_cache: std::cell::RefCell::new(None),
             busy: false,
             task: String::new(),
             others: 0,
@@ -3308,6 +3311,36 @@ mod bench {
                 eprintln!("FRAME_COST {coat:13} {status:24} {:.3} ms", start.elapsed().as_secs_f64() * 1000.0 / n as f64);
             }
         }
+        // the LED sign (Extras > Now playing), napping and busy
+        for status in ["idle", "Writing release notes"] {
+            let mut s = scene(status, "Calico");
+            s.ticker = Some(bench_ticker());
+            let n = 600;
+            let start = Instant::now();
+            for i in 0..n {
+                let t = i as f64 / 30.0;
+                let p = s.update(t);
+                if let Some(k) = s.ticker.as_mut() {
+                    let l = [0.2 + 0.1 * (i % 7) as f32, 0.5, 0.7, 0.3, 0.4, 0.6, 0.2, 0.1];
+                    k.levels = Some((l, l));
+                }
+                s.render(&mut pix, sc, t, &p);
+            }
+            eprintln!("FRAME_COST {:13} {:24} {:.3} ms", "sign", status, start.elapsed().as_secs_f64() * 1000.0 / n as f64);
+        }
+    }
+
+    fn bench_ticker() -> Ticker {
+        Ticker {
+            title: "Clair de Lune".into(),
+            artist: "Claude Debussy".into(),
+            album: "Suite bergamasque".into(),
+            pos: 49.0,
+            len: 297.0,
+            at: 0.0,
+            since: 0.0,
+            levels: None,
+        }
     }
 
     /// Time per drawing step: cargo test --release -- --ignored --nocapture frame_parts.
@@ -3340,6 +3373,9 @@ mod bench {
             time("bubble", &mut |c| s.bubble(c, 3.0, &p));
             time("patches", &mut |_| { std::hint::black_box(s.patches(CX, 126.0, 51.0, 40.0, 1, 3, 1)); });
             time("clip mask", &mut |c| { c.clip(Some(&rrect(199.0, 121.0, 78.0, 60.0, 7.0))); c.clip(None); });
+            s.ticker = Some(bench_ticker());
+            time("sign", &mut |c| s.ticker(c, 3.0));
+            s.ticker = None;
         }
     }
     /// One hash over the exact pixels of many frames in every mood (with sips and refills), to prove a speed-up

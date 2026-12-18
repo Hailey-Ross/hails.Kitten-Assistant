@@ -21,11 +21,14 @@ pub fn set(on: bool) {
                 let _ = windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED);
             }
             let mut logged = false;
+            // asked for once and kept: Windows' list of media sessions
+            let mut manager = None;
             loop {
                 if ON.load(Ordering::SeqCst) {
-                    let found = match look() {
+                    let found = match look(&mut manager) {
                         Ok(v) => v,
                         Err(e) => {
+                            manager = None;
                             if !logged {
                                 crate::log(&format!("now playing: {e}"));
                                 logged = true;
@@ -64,9 +67,14 @@ pub fn now() -> Option<Track> {
     NOW.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-fn look() -> windows::core::Result<Option<Track>> {
-    use windows::Media::Control::{GlobalSystemMediaTransportControlsSessionManager as Manager, GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status};
-    let manager = Manager::RequestAsync()?.join()?;
+type Manager = windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
+
+fn look(cached: &mut Option<Manager>) -> windows::core::Result<Option<Track>> {
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status;
+    if cached.is_none() {
+        *cached = Some(Manager::RequestAsync()?.join()?);
+    }
+    let Some(manager) = cached.as_ref() else { return Ok(None) };
     let Ok(session) = manager.GetCurrentSession() else { return Ok(None) };
     let info = session.GetPlaybackInfo()?;
     if info.PlaybackStatus()? != Status::Playing {
