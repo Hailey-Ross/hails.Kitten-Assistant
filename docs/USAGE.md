@@ -12,9 +12,11 @@ This guide covers everything the kitten can do and every way to drive it. The
 - [7. Recipes](#7-recipes)
 - [8. Using it with an AI assistant](#8-using-it-with-an-ai-assistant)
 - [9. Moving, resizing and starting with Windows](#9-moving-resizing-and-starting-with-windows)
-- [10. Snapshots](#10-snapshots)
-- [11. Troubleshooting](#11-troubleshooting)
-- [12. Building from source](#12-building-from-source)
+- [10. On stream](#10-on-stream)
+- [11. Extras](#11-extras)
+- [12. Snapshots](#12-snapshots)
+- [13. Troubleshooting](#13-troubleshooting)
+- [14. Building from source](#14-building-from-source)
 
 ## 1. First run in five minutes
 
@@ -121,7 +123,7 @@ Details that matter when you write the file yourself:
 
 - **Only the first line is the text.** The lines after it are read only when they look like
   `until=...`, `progress=...`, `mood=...`, `open=...`, `attention=1`, `steps=...`, `step=...`
-  or `countdown=1` (see [The file format](#the-file-format)); anything else there is ignored, so
+  or `countdown=1` (see the file format under [Hooking other programs in](#hooking-other-programs-in)); anything else there is ignored, so
   you can keep notes below the text.
 - **Spaces at the ends are trimmed.** `  Building  ` shows as `Building`.
 - **Write plain text or UTF-8.** A UTF-8 byte order mark is fine (Windows PowerShell's
@@ -158,6 +160,8 @@ kitten-assistant watch --log FILE     keep a line current from a job's log file
 kitten-assistant timer TIME [TEXT]    a countdown in the bubble and a cheer at the end
 kitten-assistant timer stop           end the timer early
 kitten-assistant history              what ran today and for how long (history on|off)
+kitten-assistant calendar URL|FILE    count down to each meeting in an .ics calendar (see section 11);
+                                      calendar alone shows the next meeting, calendar off stops
 kitten-assistant quit                 close the running kitten
 kitten-assistant snapshot out.png     render one frame to a PNG, no window
 kitten-assistant update               check for a newer release now and install it
@@ -169,8 +173,9 @@ kitten-assistant help                 print the command summary (also --help, -h
 - **Forgot `say`?** Text that is not a command is taken as the status line:
   `kitten-assistant "Building"` works like `kitten-assistant say "Building"` and never opens a
   message box, so a script waiting on the call does not get stuck. A status that is exactly one
-  command word (`quit`, `update`, `version`, `help`, `snapshot`, `status`) runs that command
-  instead, so use `say` for those.
+  command word (`say`, `idle`, `status`, `sessions`, `do`, `wrap`, `watch`, `timer`, `history`,
+  `calendar`, `quit`, `snapshot`, `update`, `version`, `help`) runs that command instead, so use
+  `say` for those.
 
 - **`status` prints the line the kitten shows**, read the same way the kitten reads it (the
   first line, trimmed), or `idle` when the file is empty, missing or says `idle`. It works with
@@ -209,7 +214,7 @@ kitten-assistant help                 print the command summary (also --help, -h
 - `quit` closes the running kitten wherever it is. It does nothing if none is running.
 - Only one kitten runs at a time. Starting a second one does nothing, so it is safe to put
   `kitten-assistant` at the top of every script.
-- `help`, `version`, `status`, `sessions`, `do` and `wrap` print to the terminal. Every error is printed too (starting
+- `help`, `version`, `status`, `sessions`, `do`, `wrap`, `history` and `calendar` print to the terminal. Every error is printed too (starting
   with `kitten-assistant:`) with exit code 1, and written to `%TEMP%\kitten-assistant.log`.
 - A message box only opens when there is no terminal or pipe to print to at all, for example `help` from a shortcut
   or a double-click. A script or a program calling the exe never gets a window it has to click away.
@@ -253,6 +258,9 @@ kitten-assistant help                 print the command summary (also --help, -h
 | `--sip`         | snapshot       | draw the middle of a coffee sip (snapshots never sip otherwise) |
 | `--coat NAME`   | snapshot       | the color, as named under right-click > **Color** (any case), for example `"Gray tabby"`; default Orange tabby |
 | `--seed N`      | snapshot       | where the patches sit on patched coats (default 1)              |
+| `--nap stats`   | snapshot       | the PC stats screen (see [Extras](#11-extras)); `--nap music` adds the LED sign with a made-up song, busy or napping |
+| `--menu PAGE`   | snapshot       | draw the right-click menu instead: `main`, `monitor`, `color`, `size`, `stream` or `extras` |
+| `--hover N`     | snapshot       | with `--menu`, highlight row N (or coat N on the color page), 0 for the first |
 
 Options can go before or after the command: `kitten-assistant say "Backup" --status C:\jobs\status.txt`.
 Options that take a value use the next word as the value.
@@ -443,7 +451,7 @@ while the kitten is working (a napping kitten sleeps through them). With no kitt
 ```
 
 `session` is `null` for the plain status file; `mood` is one of `typing`, `waiting`, `problem`,
-`testing`, `building`, `researching`, `downloading`, `uploading`, `thinking`. `sessions` prints
+`question`, `testing`, `building`, `researching`, `downloading`, `uploading`, `thinking`. `sessions` prints
 the same lines as tab-separated rows (session, mood, seconds, text), easy to read in a shell;
 `sessions clear` ends them all.
 
@@ -539,17 +547,19 @@ wrote, so the file stays on your computer and is never sent anywhere.
 ### The local endpoint
 
 For programs that cannot start the exe or share a file (a browser extension, a container, WSL,
-another computer), the kitten can answer HTTP. It is off by default: add `listen=127.0.0.1:47613`
-to `kitten-assistant.ini` (or start the kitten with `--listen 127.0.0.1:47613`) and restart it.
+another computer), the kitten can answer HTTP. It is off by default. Right-click > **Streaming** >
+**Stream alerts** turns it on at once at `127.0.0.1:47613`; or add `listen=127.0.0.1:47613` to
+`kitten-assistant.ini` (or start the kitten with `--listen 127.0.0.1:47613`) and restart it.
 On its first start it makes a token in `listen-token.txt` next to the exe; every call must send
-it as `Authorization: Bearer <token>`.
+it as `Authorization: Bearer <token>`, or as `token=<token>` in the query string for tools that
+can only fetch a plain URL.
 
 | Call | Fields | Does |
 |------|--------|------|
 | `GET /status` | | the `status --json` document |
-| `POST /say` | `text`, and any of `session`, `progress`, `for`, `mood`, `open`, `attention`, `steps`, `step` | `say` |
-| `POST /idle` | `session`, `cheer` | `idle` |
-| `POST /do` | `action`, `text` | `do` |
+| `POST /say` (or `GET`) | `text`, and any of `session`, `progress`, `for`, `mood`, `open`, `attention`, `steps`, `step` | `say` |
+| `POST /idle` (or `GET`) | `session`, `cheer` | `idle` |
+| `POST /do` (or `GET`) | `action`, `text` | `do` |
 
 Fields go in the query string or a form body:
 
@@ -619,7 +629,8 @@ for that project only), and make sure the assistant can run
   again. If that spot is no longer on any display (a monitor was unplugged), it starts in the
   corner instead.
 - **The menu:** right-click the kitten. It opens as a small card at the pointer. **Monitor**,
-  **Color** and **Size** open as pages that slide in, with a round back button at the top.
+  **Color**, **Size**, **Streaming** and **Extras** open as pages that slide in, with a round
+  back button at the top.
   The keyboard works too: arrow keys move, Enter or Space picks, Left or Backspace goes back,
   Escape goes back or closes. A click anywhere else closes it; a click on the kitten itself
   does not (right-click again to start over).
@@ -653,13 +664,18 @@ for that project only), and make sure the assistant can run
 - **It keeps going while you play:** the kitten keeps animating and showing new statuses while
   a full-screen (or borderless full-screen) app or game has the focus, at the same light frame
   rate, and never takes the focus.
+- **It rests when nobody can see it:** while the PC is locked or the displays are off, the kitten
+  draws nothing at all and the Now playing analyzer stops listening. It picks up at once when
+  you unlock or the screens come back. An OBS browser source that is watching keeps it drawing.
 - **Check for an update now:** right-click the kitten and click **Check for Update**. A newer
   release is downloaded, checked and started in place of the old one (the kitten restarts);
   otherwise the kitten cheers for 3 seconds with "up to date" and a green tick drawing itself on the computer screen,
   whatever it was doing. A build without a build number says it does not update.
 - **Always on top on or off:** right-click the kitten and click **Always on top**. A check
-  mark means on. Off lets other windows cover the kitten (click the desktop or minimize them
-  to see it again). The choice is saved in `kitten-assistant.ini` (`always_on_top=0` or `1`)
+  mark means on. On keeps it above other windows, including programs that make their own
+  window always on top (many games and launchers): when one of those comes to the front, the
+  kitten steps back in front of it. Off lets other windows cover the kitten (click the desktop
+  or minimize them to see it again). The choice is saved in `kitten-assistant.ini` (`always_on_top=0` or `1`)
   and used at every start.
 - **Start with Windows:** press Win+R, type `shell:startup` and press Enter. In the folder that
   opens, create a shortcut to `kitten-assistant.exe`. Add any options at the end of the
@@ -682,10 +698,71 @@ all the defaults.
 | `always_on_top` | **Always on top**              | `1` (default) or `0`                                     |
 | `sound`         | **Sounds**                     | `1` or `0` (default)                                     |
 | `history`       | **Keep a history**             | `1` or `0` (default)                                     |
-| `listen`        | (none)                         | an address such as `127.0.0.1:47613` for the local endpoint; empty or missing = off |
+| `listen`        | **Stream alerts**              | an address such as `127.0.0.1:47613` for the local endpoint; empty or missing = off |
+| `stream`        | **Browser source**             | `1` serves the OBS browser source, or `0` (default)      |
+| `window_capture`| **Show in Window Capture**     | `1` lists the kitten in Window Capture, or `0` (default) |
+| `pc_stats`      | **PC stats while napping**     | `1` or `0` (default)                                     |
+| `now_playing`   | **Now playing**                | `1` or `0` (default)                                     |
+| `remind_stretch`| **Stretch reminders**          | minutes between reminders (`50` when checked); `0` or missing = off |
+| `remind_water`  | **Water reminders**            | minutes between reminders (`60` when checked); `0` or missing = off |
+| `calendar`      | `kitten-assistant calendar`    | the .ics link or file for the meeting heads-up; removed by unchecking **Meeting heads-up** or `calendar off` |
+| `calendar_lead` | you, by hand                   | minutes of heads-up before a meeting (default `10`)      |
 | `auto_update`   | you, by hand                   | `0` turns off automatic updates (default on)             |
 
-## 10. Snapshots
+## 10. On stream
+
+Right-click > **Streaming** puts the kitten into OBS (or other streaming software with the same
+sources) as a source of its own, with or without **Always on top**.
+
+- **Browser source** (the best way): check it, and the kitten copies a URL like
+  `http://127.0.0.1:47614/kitten?key=...` to the clipboard and waves. In OBS, add a **Browser**
+  source, paste the URL, and set the width and height to the kitten's size (300 x 250 at 100%).
+  The kitten comes through on a transparent background whether it is on top, covered by other
+  windows or on another display. **Copy browser source URL** copies the URL again. The server
+  only answers this computer and only with the key (`stream-key.txt` next to the exe; delete it
+  for a new one). It only reads frames and can't change what the kitten shows.
+- **Show in Window Capture**: the kitten shows up in OBS's **Window Capture** list (look for
+  kitten-assistant.exe). It still stays out of the taskbar.
+- **Stream alerts**: turns on the [local endpoint](#the-local-endpoint) at `127.0.0.1:47613`
+  and copies a ready-made URL that makes the kitten cheer, like
+  `http://127.0.0.1:47613/do?action=cheer&text=Thanks+for+the+follow!&token=...`. Point your
+  stream tool's follow, raid or sub alert at it (Streamer.bot, SAMMI and most others can fetch a
+  URL); change `action` to `wave`, or `text` to your own words. **Copy alert URL** copies it
+  again. Unchecking it turns the endpoint off.
+
+## 11. Extras
+
+Right-click > **Extras** holds the kitten's other jobs. Each one is off until you check it, and
+none of them gets in the way of the status lines: a job's line always comes first.
+
+- **PC stats while napping**: while nothing runs, the kitten's screen shows CPU and memory use
+  instead of the night sky.
+- **Now playing**: while music plays (Spotify, a browser, any player Windows shows in its media
+  controls), an LED sign lights up in front of the desk, busy or napping. The song, artist,
+  album and time scroll across it in dot-matrix letters, and a spectrum analyzer dances to the
+  sound of the app that plays it; other sounds on the PC don't move it. The analyzer needs
+  Windows 11; on Windows 10 the song still scrolls but the bars stay dark. The napping bubble
+  says what is playing too.
+- **Stretch reminders**: after 50 minutes at the PC the kitten stretches and says "Break: stand
+  up and stretch". Time away (5 minutes without a key press or mouse move) starts the count
+  over. `remind_stretch=N` in the ini sets other minutes.
+- **Water reminders**: the same every 60 minutes, with a sip and "Break: drink some water"
+  (`remind_water=N`).
+- **Meeting heads-up**: 10 minutes before each meeting the kitten counts down to it and says
+  when it starts (`calendar_lead=N` for other minutes). Give it your calendar first:
+
+  ```
+  kitten-assistant calendar "https://calendar.google.com/calendar/ical/.../basic.ics"
+  kitten-assistant calendar                 the next meeting in the calendar it follows
+  kitten-assistant calendar off             stop
+  ```
+
+  Use your calendar's private .ics link (Google Calendar calls it the "secret address in iCal
+  format"; Outlook gives one when you publish a calendar) or an .ics file. Checking **Meeting
+  heads-up** without a calendar makes the kitten wave with that command; unchecking it stops
+  the heads-up like `calendar off`.
+
+## 12. Snapshots
 
 `snapshot` draws one frame to a PNG file without opening a window. Use it for screenshots
 (ordinary screenshot tools often miss see-through windows like this one) and to check what a
@@ -702,7 +779,7 @@ kitten-assistant snapshot big.png --busy "Long text test" --scale 4
 
 Leave out `--bg` for a transparent background.
 
-## 11. Troubleshooting
+## 13. Troubleshooting
 
 | What you see                                   | What to check                                                                 |
 |------------------------------------------------|-------------------------------------------------------------------------------|
@@ -715,12 +792,14 @@ Leave out `--bg` for a transparent background.
 | The kitten is on the wrong screen             | Right-click it, open **Monitor** and pick the display. Deleting `kitten-assistant.ini` next to the exe forgets this and every other saved choice. |
 | Nothing happens when I start it                | A kitten is already running (maybe dragged off-screen): run `kitten-assistant quit`, then start it again. |
 | An error message box appears                   | The message is also in `%TEMP%\kitten-assistant.log`.                           |
-| My screenshot has no kitten                    | Use `snapshot` instead (section 10).                                           |
+| The LED sign scrolls but its bars never move   | Capturing one app's sound needs Windows 11. On Windows 10 the bars stay dark.  |
+| OBS shows nothing from the browser source      | Check the width and height (300 x 250 at 100%) and that **Browser source** is still checked. A new `stream-key.txt` means a new URL: **Copy browser source URL** again. |
+| My screenshot has no kitten                    | Use `snapshot` instead (section 12).                                           |
 | Text looks wrong or is missing                 | The kitten uses Segoe UI from the Windows fonts folder; check it is installed. |
 
-## 12. Building from source
+## 14. Building from source
 
-You need Rust 1.80 or newer on Windows 10 or 11 (install from <https://rustup.rs>).
+You need Rust 1.82 or newer on Windows 10 or 11 (install from <https://rustup.rs>).
 
 ```
 git clone https://github.com/Hailey-Ross/hails.Kitten-Assistant
@@ -733,12 +812,26 @@ The exe is `target\release\kitten-assistant.exe`. The source is small:
 ```
 src/main.rs     command line, window, timers, see-through window output
 src/scene.rs    the kitten, desk, computer, keyboard and their animation
-src/scene/      the computer's screens for each mood
+src/scene/      the computer's screens for each mood, and the LED sign (ticker.rs)
 src/brain.rs    what the kitten does: the mood's loop or one short break at a time
+src/sessions.rs one line per program, and which one the kitten shows
+src/watch.rs    following a log or a process (watch, wrap --pid)
+src/history.rs  the history of lines (history.tsv)
+src/stream.rs   the browser source for OBS
+src/listen.rs   the local endpoint (stream alerts, other programs)
+src/media.rs    what is playing, from Windows' media controls
+src/viz.rs      the playing app's sound, recorded alone, into the analyzer's bands
+src/calendar.rs the meeting heads-up (.ics calendars)
+src/pcstats.rs  CPU and memory use
 src/menu.rs     the right-click menu (pages, coat portraits, keyboard)
 src/canvas.rs   drawing helpers (shapes, outline, text, word wrap)
 src/update.rs   the self-updater
 ```
+
+Changing how it draws? `cargo test --release -- --ignored --nocapture --test-threads=1 frame_`
+prints the time per frame for every mood (`FRAME_COST`), per drawing step (`FRAME_PART`) and one
+hash over the pixels of many frames (`FRAME_HASH`). A speed-up that leaves the hash the same
+draws exactly the same picture.
 
 A plain `cargo build` is build 0, a dev build: it shows "(dev build)" under `version` and in the
 right-click menu, and never updates itself.

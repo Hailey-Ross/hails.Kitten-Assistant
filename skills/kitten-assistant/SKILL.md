@@ -18,9 +18,9 @@ agents work, and one agent's `idle` hides the other's work.
 ## Setup check (once per session)
 
 1. **Find the exe.** Check without running it: `Get-Command kitten-assistant` (PowerShell) or
-   `command -v kitten-assistant` (bash). Do not run `kitten-assistant help` to check: it is a
-   windowed app, so `help` opens a message box on the user's screen and prints nothing to your
-   terminal. If it is not on the `PATH`, look for `kitten-assistant.exe` in the folder the
+   `command -v kitten-assistant` (bash). A recent kitten prints `kitten-assistant help` (or
+   `--help`) to your terminal, but an older one opens a message box on the user's screen
+   instead, so don't run `help` just to check. If it is not on the `PATH`, look for `kitten-assistant.exe` in the folder the
    user named, or ask the user once where it is, then use the full path for the rest of the
    session.
 2. **Find the status file the running kitten watches.** Your `say` / `idle` must write the
@@ -109,8 +109,9 @@ Rules for the moods:
   its results are three lines, not one line left up through all of them.
 - `Failed` only for a failure the user needs to see; a step that failed and that you then fixed
   yourself is just your next step.
-- Never start a line with `--`: the exe takes it as an option and shows a message box on the
-  user's screen that waits for a click.
+- Never start a line with `--`: the exe takes it as an option, the line is not written, and the
+  call prints an error and exits with 1 (an older kitten shows a message box on the user's
+  screen that waits for a click).
 
 Always end your turn with `idle`, with the `Failed: ...` line when the turn ends on a
 failure, or with a `Question: ...` line when the turn ends waiting on the user's answer, even when

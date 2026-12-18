@@ -88,7 +88,7 @@ by default, token required) lets browser extensions, containers or other compute
 These print their errors and exit with 1 instead of opening a message box. The full guide is in
 [docs/USAGE.md](docs/USAGE.md#hooking-other-programs-in).
 
-- `say` writes your line to the status file; text that isn't a command works the same without `say`. A status that is exactly one command word (`quit`, `update`, `version`, `help`, `snapshot`, `status`) runs that command instead, so use `say` for those.
+- `say` writes your line to the status file; text that isn't a command works the same without `say`. A status that is exactly one command word (`say`, `idle`, `status`, `sessions`, `do`, `wrap`, `watch`, `timer`, `history`, `calendar`, `quit`, `snapshot`, `update`, `version`, `help`) runs that command instead, so use `say` for those.
 - `idle` sends the kitten back to its nap. Always end a job with it, or the kitten keeps typing.
 - `status` prints the line the kitten is showing right now, or `idle` while it naps. In PowerShell, pipe it on (`kitten-assistant status | Write-Output`, or `$line = kitten-assistant status | Out-String`): a plain `$line = kitten-assistant status` gets nothing.
 - The bubble's timer starts again whenever the text changes. Saying the same line again keeps the count going.
@@ -207,7 +207,7 @@ Right-click > **Extras** holds the kitten's other jobs. Each one is off until yo
 | Item | What it does |
 |------|--------------|
 | **PC stats while napping** | while nothing runs, the kitten's screen shows CPU and memory use instead of the night sky |
-| **Now playing** | while music plays (Spotify, a browser, any player Windows shows in its media controls), an LED sign lights up in front of the desk, busy or napping: the song, artist, album and time scroll across it in dot-matrix letters, and a spectrum analyzer dances to the sound of the app that plays it (only that app: other sounds on the PC don't move it; Windows 10 version 2004 or later). The napping bubble says what is playing too |
+| **Now playing** | while music plays (Spotify, a browser, any player Windows shows in its media controls), an LED sign lights up in front of the desk, busy or napping: the song, artist, album and time scroll across it in dot-matrix letters, and a spectrum analyzer dances to the sound of the app that plays it (only that app: other sounds on the PC don't move it; this needs Windows 11, and on Windows 10 the song still scrolls but the bars stay dark). The napping bubble says what is playing too |
 | **Stretch reminders** | after 50 minutes at the PC the kitten stretches and asks you to stand up. Time away (5 minutes without a key press or mouse move) starts the count over. `remind_stretch=N` in the ini sets other minutes |
 | **Water reminders** | the same every 60 minutes, with a sip (`remind_water=N`) |
 | **Meeting heads-up** | 10 minutes before each meeting the kitten counts down to it, and says when it starts (`calendar_lead=N` for other minutes). Give it your calendar first: `kitten-assistant calendar URL`, with your calendar's private .ics link (Google Calendar calls it the "secret address in iCal format"; Outlook gives one when you publish a calendar) or an .ics file. `kitten-assistant calendar` shows the next meeting; unchecking the row (or `calendar off`) stops it |
@@ -280,6 +280,9 @@ src/viz.rs      the playing app's sound, recorded alone, into the analyzer's ban
 src/calendar.rs the meeting heads-up (.ics calendars)
 src/pcstats.rs  CPU and memory use
 src/brain.rs    what the kitten does: the mood's loop or one short break at a time
+src/sessions.rs one line per program, and which one the kitten shows
+src/watch.rs    following a log or a process (watch, wrap --pid)
+src/history.rs  the history of lines (history.tsv)
 src/menu.rs     the right-click menu (pages, coat portraits, keyboard)
 src/canvas.rs   drawing helpers (shapes, outline, text, word wrap)
 src/update.rs   the self-updater (newest stable release, SHA-256 check, swap and restart)

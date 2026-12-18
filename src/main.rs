@@ -44,7 +44,7 @@ kitten-assistant timer TIME [TEXT]    a countdown in the bubble and a cheer at t
 kitten-assistant history              what ran today and for how long (history on|off; --days N, --json)
 kitten-assistant calendar URL|FILE    count down to each meeting in that .ics calendar (calendar off stops;
                                       calendar alone shows the next meeting)
-kitten-assistant quit                close a running kitten
+kitten-assistant quit                 close a running kitten
 kitten-assistant snapshot out.png     render one frame to a PNG
 kitten-assistant update               check for a newer stable release now and install it
 kitten-assistant version              print the version (also --version)
@@ -82,10 +82,15 @@ snapshot options:
   --minutes N      elapsed minutes shown in the bubble
   --bg RRGGBB      background color (default: transparent)
   --done           render the all-done moment
-  --screen N       screen 0-4 of the mood (typing: code, progress, equalizer, gear, graph; default 0)
+  --screen N       the mood's screen 0-7 (typing 0-4: code, progress, equalizer, gear, graph; default 0)
+  --scale N        size multiplier (default 2)
+  --progress P     a progress bar in the bubble, as with say
   --sip            render the middle of a coffee sip
   --coat NAME      the color (as in right-click > Color, e.g. \"Gray tabby\"; default: Orange tabby)
-  --seed N         where the patches sit on patched coats (default 1)";
+  --seed N         where the patches sit on patched coats (default 1)
+  --nap stats      the PC stats screen; --nap music adds the LED sign with a made-up song
+  --menu PAGE      render the right-click menu: main, monitor, color, size, stream or extras
+  --hover N        with --menu, highlight row N (or coat N on the color page), 0 for the first";
 
 #[derive(Default)]
 struct Opts {
