@@ -7,13 +7,18 @@
 #![windows_subsystem = "windows"]
 
 mod brain;
+mod calendar;
+mod media;
+mod pcstats;
 mod canvas;
 mod history;
 mod listen;
 mod menu;
 mod scene;
 mod sessions;
+mod stream;
 mod update;
+mod viz;
 mod watch;
 
 use std::path::{Path, PathBuf};
@@ -37,6 +42,8 @@ kitten-assistant wrap --pid N         the same for a process that is already run
 kitten-assistant watch --log FILE     keep a line current from a job's log (progress from \"3/10\" or \"45%\")
 kitten-assistant timer TIME [TEXT]    a countdown in the bubble and a cheer at the end (timer stop ends it)
 kitten-assistant history              what ran today and for how long (history on|off; --days N, --json)
+kitten-assistant calendar URL|FILE    count down to each meeting in that .ics calendar (calendar off stops;
+                                      calendar alone shows the next meeting)
 kitten-assistant quit                close a running kitten
 kitten-assistant snapshot out.png     render one frame to a PNG
 kitten-assistant update               check for a newer stable release now and install it
@@ -133,6 +140,8 @@ struct Opts {
     background: bool,
     listen: Option<String>,
     days: Option<u32>,
+    /// snapshot: the napping screen's look (stats, music)
+    nap: Option<String>,
 }
 
 fn parse() -> Result<Opts, String> {
@@ -185,6 +194,7 @@ fn parse() -> Result<Opts, String> {
             "--background" => o.background = true,
             "--listen" => o.listen = Some(val()?),
             "--days" => o.days = Some(val()?.parse().map_err(|_| "bad --days")?),
+            "--nap" => o.nap = Some(val()?),
             "--" => {
                 o.rest = it.by_ref().collect();
                 break;
@@ -524,6 +534,34 @@ fn main() {
             }
         }
         // what ran today (or the last --days N days), or turn the history on or off
+        // `calendar URL|FILE`: the meeting heads-up follows that calendar; `calendar off` stops; `calendar` alone shows
+        // what it follows and the next meeting in it
+        "calendar" => match o.arg.as_deref() {
+            Some("off") => {
+                win::save_setting("calendar", "");
+                win::print("meeting heads-up is off");
+                Ok(())
+            }
+            arg => match arg.map(str::to_string).or_else(|| win::setting("calendar").filter(|v| !v.is_empty())) {
+                None => Err("no calendar yet: kitten-assistant calendar URL (an .ics link or file)".to_string()),
+                Some(src) => match calendar::read(&src) {
+                    Err(e) => Err(format!("calendar: {e}")),
+                    Ok(text) if !text.contains("BEGIN:VCALENDAR") => Err("calendar: that is not an iCalendar (.ics) feed".to_string()),
+                    Ok(text) => {
+                        if arg.is_some() {
+                            win::save_setting("calendar", &src);
+                        }
+                        let (n, next) = calendar::check(&text, sessions::now());
+                        let next = match next {
+                            Some((t, title)) => format!("next meeting: {title} at {}", history::clock(t)),
+                            None => "no meeting in the next 7 days".into(),
+                        };
+                        win::print(&format!("following a calendar with {n} event(s); {next}"));
+                        Ok(())
+                    }
+                },
+            },
+        },
         "history" => match o.arg.as_deref() {
             Some(v @ ("on" | "off")) => {
                 win::save_setting("history", if v == "on" { "1" } else { "0" });
@@ -577,6 +615,11 @@ fn main() {
             Ok(())
         }
         "snapshot" => snapshot(&o),
+        // listen to an app's sound for 3 seconds and print the analyzer's bars (a check, not in the usage text)
+        "audio-levels" => {
+            let app = o.arg.clone().unwrap_or_else(|| "Spotify.exe".into());
+            viz::print_levels(&app).map(|s| win::tell(&s))
+        }
         "update" => win::update_now(),
         "version" => {
             win::tell(&format!("Kitten Assistant {}", update::label()));
@@ -620,12 +663,22 @@ fn menu_snapshot(o: &Opts, page: &str, out: &str, sc: f32) -> Result<(), String>
         topmost: true,
         sound: false,
         history: true,
+        stream: true,
+        capture: false,
+        alerts: false,
+        stats: true,
+        music: true,
+        stretch: true,
+        water: false,
+        meetings: false,
     };
     let mut m = menu::Menu::new(info, sc).ok_or("menu")?;
     let opens = match page {
         "monitor" => Some(1),
         "color" => Some(2),
         "size" => Some(3),
+        "stream" => Some(6),
+        "extras" => Some(7),
         _ => None,
     };
     if let Some(row) = opens {
@@ -669,6 +722,25 @@ fn snapshot(o: &Opts) -> Result<(), String> {
     s.screen = o.screen.unwrap_or(0) % 5;
     s.coat = scene::Coat::named(o.coat.as_deref().unwrap_or(""));
     s.patch_seed = o.seed.unwrap_or(1);
+    // --nap stats|music: the napping screen's other looks, with made-up readings
+    s.nap_view = match o.nap.as_deref() {
+        Some("stats") => Some(scene::NapView::Stats { cpu: 0.34, ram: 0.71 }),
+        Some("music") => Some(scene::NapView::Music { title: "Clair de Lune".into(), artist: "Claude Debussy".into() }),
+        _ => None,
+    };
+    // the DJ ticker comes with the music, busy or napping
+    if o.nap.as_deref() == Some("music") {
+        s.ticker = Some(scene::Ticker {
+            title: "Clair de Lune".into(),
+            artist: "Claude Debussy".into(),
+            album: "Suite bergamasque".into(),
+            pos: 49.0,
+            len: 297.0,
+            at: 0.0,
+            since: 0.0,
+            levels: None,
+        });
+    }
     // no surprise sips in snapshots; --sip puts one in its drinking moment
     // --sip draws a real sip (never an empty-mug refill) in its drinking moment
     s.brain.next_event = f64::MAX;
@@ -806,6 +878,8 @@ mod win {
     const CLASS: &str = "KittenAssistantWindow";
     const FRAME: usize = 1;
     const POLL: usize = 2;
+    /// a second look after another window came to the front (see `on_foreground`)
+    const RAISE: usize = 4;
     const SIZES: [f32; 9] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
     fn dpi_scale() -> f32 {
@@ -842,6 +916,130 @@ mod win {
     unsafe fn apply_topmost(hwnd: HWND, on: bool) {
         let after = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
         SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
+    /// Show up in screen capture software's window lists (`window_capture=1` in the ini; off unless set). The window is
+    /// a tool window otherwise, which keeps it out of the taskbar and Alt+Tab, and which OBS's Window Capture skips.
+    fn capturable() -> bool {
+        setting("window_capture").as_deref() == Some("1")
+    }
+
+    thread_local! {
+        /// A hidden window that owns the kitten while it is capturable: an owned window gets no taskbar button.
+        static OWNER: std::cell::Cell<HWND> = const { std::cell::Cell::new(null_mut()) };
+    }
+
+    unsafe fn owner() -> HWND {
+        OWNER.with(|o| {
+            if o.get().is_null() {
+                let class = wide("STATIC");
+                let h = CreateWindowExW(0, class.as_ptr(), null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), null_mut(), null());
+                o.set(h);
+            }
+            o.get()
+        })
+    }
+
+    /// Capturable: a plain window owned by the hidden one; not: a tool window of its own. Hidden while it changes so
+    /// the shell sees the new style.
+    unsafe fn apply_capture(hwnd: HWND, on: bool) {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let ex = if on { ex & !WS_EX_TOOLWINDOW } else { ex | WS_EX_TOOLWINDOW };
+        ShowWindow(hwnd, SW_HIDE);
+        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, if on { owner() as isize } else { 0 });
+        SetWindowLongW(hwnd, GWL_EXSTYLE, ex as i32);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        apply_topmost(hwnd, topmost());
+    }
+
+    /// The Browser Source URL to the clipboard, and the kitten says so.
+    fn copy_stream_url() {
+        match stream::url() {
+            Ok(u) => copy_and_say(&u, "Browser source URL copied"),
+            Err(e) => log(&e),
+        }
+    }
+
+    /// Stream alerts: the endpoint on (started now if it is not running), and a ready-made cheer URL to the clipboard
+    /// for a stream tool to call on a follow, a raid or a sub.
+    fn copy_alert_url() {
+        let addr = setting("listen").filter(|v| !v.is_empty()).unwrap_or_else(|| listen::DEFAULT_ADDR.into());
+        let status = APP.with(|a| a.try_borrow().ok().and_then(|g| g.as_ref().map(|app| app.status.clone())));
+        let Some(status) = status else { return };
+        if let Err(e) = listen::start(&addr, status) {
+            log(&e);
+            return;
+        }
+        listen::enable(true);
+        match listen::token() {
+            Ok(tok) => copy_and_say(&format!("http://{addr}/do?action=cheer&text=Thanks+for+the+follow!&token={tok}"), "Alert URL copied"),
+            Err(e) => log(&e),
+        }
+    }
+
+    /// `text` to the clipboard, and the kitten waves with `done`.
+    fn copy_and_say(url: &str, done: &str) {
+        let url = url.to_string();
+        use std::os::windows::process::CommandExt;
+        let copied = std::process::Command::new("clip.exe")
+            .stdin(std::process::Stdio::piped())
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .spawn()
+            .and_then(|mut c| {
+                use std::io::Write;
+                c.stdin.take().map_or(Ok(()), |mut i| i.write_all(url.as_bytes()))?;
+                c.wait().map(|_| ())
+            });
+        let text = match copied {
+            Ok(()) => done,
+            Err(e) => {
+                log(&format!("clip: {e}"));
+                "Could not copy to the clipboard"
+            }
+        };
+        with_app(|a| {
+            let t = a.t();
+            a.scene.wave(t, Some(text));
+        });
+    }
+
+    /// Windows keeps always-on-top windows in one band, the one raised last in front: a program that makes its own
+    /// window always on top (many games and launchers) covers the kitten each time it comes to the front. When the
+    /// window in front is always on top and not the kitten's own, the kitten steps back in front of it. Normal
+    /// windows never cover it, so they are left alone, and so is the open menu.
+    unsafe fn keep_on_top(hwnd: HWND) {
+        if hwnd.is_null() || !topmost() || MENU.with(|m| m.try_borrow().map_or(true, |g| g.is_some())) {
+            return;
+        }
+        let fg = GetForegroundWindow();
+        if fg.is_null() || fg == hwnd || GetWindowLongW(fg, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0 {
+            return;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(fg, &mut pid);
+        if pid == windows_sys::Win32::System::Threading::GetCurrentProcessId() {
+            return;
+        }
+        apply_topmost(hwnd, true);
+    }
+
+    /// Another window came to the front: check now, and again shortly, since some programs make their window
+    /// always on top only after it is in front.
+    unsafe extern "system" fn on_foreground(
+        _hook: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK,
+        _event: u32,
+        _fg: HWND,
+        _obj: i32,
+        _child: i32,
+        _thread: u32,
+        _time: u32,
+    ) {
+        let c = wide(CLASS);
+        let me = FindWindowW(c.as_ptr(), null());
+        if !me.is_null() {
+            keep_on_top(me);
+            SetTimer(me, RAISE, 500, None);
+        }
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -1167,6 +1365,34 @@ mod win {
         history: history::Tracker,
         /// the line a sound was last played for
         sounded: Option<String>,
+        /// right-click > Extras: the PC's load, when the stretch and water reminders last came (Unix seconds), the
+        /// meeting last counted down to (its start), and the calendar being followed
+        stats: pcstats::Stats,
+        reminded: [f64; 2],
+        meeting: Option<f64>,
+        calendar: String,
+    }
+
+    /// The reminders: their setting, how often by default (minutes), the line and what the kitten does.
+    const REMINDERS: [(&str, u32, &str, brain::Event); 2] = [
+        ("remind_stretch", 50, "Break: stand up and stretch", brain::Event::Stretch),
+        ("remind_water", 60, "Break: drink some water", brain::Event::Sip),
+    ];
+
+    /// A reminder's minutes, or None while it is off.
+    fn reminder_minutes(key: &str) -> Option<u32> {
+        setting(key).and_then(|v| v.parse().ok()).filter(|m: &u32| *m > 0)
+    }
+
+    /// Seconds since the last key press or mouse move anywhere.
+    fn idle_secs() -> f64 {
+        use windows_sys::Win32::System::SystemInformation::GetTickCount;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        if unsafe { GetLastInputInfo(&mut li) } == 0 {
+            return 0.0;
+        }
+        unsafe { GetTickCount() }.wrapping_sub(li.dwTime) as f64 / 1000.0
     }
 
     thread_local! {
@@ -1181,8 +1407,15 @@ mod win {
         fn frame(&mut self) {
             let t = self.t();
             let pose = self.scene.update(t);
+            // the LED sign's analyzer moves with the sound, every frame
+            if let Some(k) = self.scene.ticker.as_mut() {
+                k.levels = Some(viz::levels());
+            }
             self.scene.render(&mut self.pix, self.sc, t, &pose);
             self.push();
+            if stream::wanted() {
+                stream::publish(&self.pix);
+            }
         }
 
         /// New size: a new surface, and the window grows or shrinks around its bottom-right corner.
@@ -1236,8 +1469,9 @@ mod win {
             self.last_status = status;
             self.extras(&lines, top.as_ref(), t);
             sessions::sweep(&self.status, sessions::now());
+            self.helpers(t);
             // a gentle frame rate whatever has the focus: smooth enough while typing, lighter while napping
-            let ms = if self.scene.busy { 33 } else { 66 };
+            let ms = if self.scene.busy || self.scene.ticker.is_some() { 33 } else { 66 };
             if ms != self.frame_ms {
                 self.frame_ms = ms;
                 // a little slack lets Windows fold the tick into other wake-ups
@@ -1280,7 +1514,8 @@ mod win {
                 .collect();
             for (name, (text, until)) in std::mem::take(&mut self.timers) {
                 if !live.contains_key(&name) && now >= until - 3.0 {
-                    self.scene.cheer_now(t, Some(&format!("{text}: time's up!")));
+                    let words = if name == "meeting" { format!("{text}: starting now!") } else { format!("{text}: time's up!") };
+                    self.scene.cheer_now(t, Some(&words));
                 }
             }
             self.timers = live;
@@ -1304,6 +1539,74 @@ mod win {
                 self.sounded = key.clone();
             }
             self.shown = key;
+        }
+
+        /// Right-click > Extras, on every poll: the napping screen's look, the break reminders, the meeting countdown.
+        fn helpers(&mut self, t: f64) {
+            let now = sessions::now();
+            // the napping screen: the song while one plays, else the PC's load, else the night sky
+            let music = setting("now_playing").as_deref() == Some("1");
+            let stats = setting("pc_stats").as_deref() == Some("1");
+            if stats {
+                self.stats.sample();
+            }
+            let track = music.then(media::now).flatten();
+            // the analyzer listens to the playing app alone
+            viz::follow(track.as_ref().map_or("", |k| k.app.as_str()));
+            // the DJ ticker under the desk shows it busy or napping
+            self.scene.ticker = track.as_ref().map(|k| scene::Ticker {
+                title: k.title.clone(),
+                artist: k.artist.clone(),
+                album: k.album.clone(),
+                pos: k.pos + k.read.elapsed().as_secs_f32(),
+                len: k.len,
+                at: t,
+                // the scroll starts over at the title when the song changes
+                since: self.scene.ticker.as_ref().filter(|o| o.title == k.title && o.artist == k.artist).map_or(t, |o| o.since),
+                levels: Some(viz::levels()),
+            });
+            self.scene.nap_view = match (track, stats) {
+                (Some(k), _) => Some(scene::NapView::Music { title: k.title, artist: k.artist }),
+                (None, true) => Some(scene::NapView::Stats { cpu: self.stats.cpu, ram: self.stats.ram }),
+                _ => None,
+            };
+            // break reminders count time at the PC: five minutes away and the count starts over
+            let away = idle_secs() > 300.0;
+            for (i, (key, _, text, event)) in REMINDERS.iter().enumerate() {
+                let Some(min) = reminder_minutes(key) else {
+                    self.reminded[i] = now;
+                    continue;
+                };
+                if away {
+                    self.reminded[i] = now;
+                } else if now - self.reminded[i] >= min as f64 * 60.0 {
+                    self.reminded[i] = now;
+                    let opts = LineOpts { for_secs: Some(300.0), mood: Some(scene::Mood::Waiting), attention: true, ..Default::default() };
+                    match say_line(&self.status, Some("break"), text, &opts) {
+                        Ok(()) => self.scene.brain.force(*event, t),
+                        Err(e) => log(&format!("reminder: {e}")),
+                    }
+                }
+            }
+            // the next meeting: a countdown line a few minutes before it starts
+            let cal = setting("calendar").unwrap_or_default();
+            if cal != self.calendar {
+                calendar::set(&cal);
+                self.calendar = cal;
+            }
+            if !self.calendar.is_empty() {
+                let lead = setting("calendar_lead").and_then(|v| v.parse::<f64>().ok()).filter(|m| *m > 0.0).unwrap_or(10.0);
+                if let Some((start, title)) = calendar::upcoming(now, lead * 60.0) {
+                    if self.meeting != Some(start) {
+                        self.meeting = Some(start);
+                        let title = if title.trim().is_empty() { "Meeting".to_string() } else { title };
+                        let opts = LineOpts { for_secs: Some(start - now), mood: Some(scene::Mood::Waiting), countdown: true, ..Default::default() };
+                        if let Err(e) = say_line(&self.status, Some("meeting"), &title, &opts) {
+                            log(&format!("meeting: {e}"));
+                        }
+                    }
+                }
+            }
         }
 
         /// The bubble was clicked: its hop stops for this line, and its link opens (handed back, to open outside the
@@ -1573,6 +1876,14 @@ mod win {
             topmost: topmost(),
             sound: setting("sound").as_deref() == Some("1"),
             history: setting("history").as_deref() == Some("1"),
+            stream: setting("stream").as_deref() == Some("1"),
+            capture: capturable(),
+            alerts: setting("listen").is_some_and(|v| !v.is_empty()),
+            stats: setting("pc_stats").as_deref() == Some("1"),
+            music: setting("now_playing").as_deref() == Some("1"),
+            stretch: reminder_minutes(REMINDERS[0].0).is_some(),
+            water: reminder_minutes(REMINDERS[1].0).is_some(),
+            meetings: setting("calendar").is_some_and(|v| !v.is_empty()),
         };
         let sc = dpi_scale();
         let Some(m) = menu::Menu::new(info, sc) else { return };
@@ -1773,6 +2084,72 @@ mod win {
             }
             menu::Action::Today => show_today(),
             menu::Action::CheckUpdate => check_from_menu(hwnd),
+            menu::Action::Stream => {
+                let on = setting("stream").as_deref() != Some("1");
+                match stream::set(on) {
+                    Ok(()) => {
+                        save_setting("stream", if on { "1" } else { "0" });
+                        if on {
+                            copy_stream_url();
+                        }
+                    }
+                    Err(e) => log(&e),
+                }
+            }
+            menu::Action::StreamUrl => {
+                if setting("stream").as_deref() != Some("1") {
+                    if let Err(e) = stream::set(true) {
+                        log(&e);
+                        return;
+                    }
+                    save_setting("stream", "1");
+                }
+                copy_stream_url();
+            }
+            menu::Action::Alerts => {
+                if setting("listen").is_some_and(|v| !v.is_empty()) {
+                    clear_setting("listen");
+                    listen::enable(false);
+                } else {
+                    save_setting("listen", listen::DEFAULT_ADDR);
+                    copy_alert_url();
+                }
+            }
+            menu::Action::AlertUrl => {
+                if !setting("listen").is_some_and(|v| !v.is_empty()) {
+                    save_setting("listen", listen::DEFAULT_ADDR);
+                }
+                copy_alert_url();
+            }
+            menu::Action::Stats => {
+                let on = setting("pc_stats").as_deref() != Some("1");
+                save_setting("pc_stats", if on { "1" } else { "0" });
+            }
+            menu::Action::Music => {
+                let on = setting("now_playing").as_deref() != Some("1");
+                save_setting("now_playing", if on { "1" } else { "0" });
+                media::set(on);
+            }
+            menu::Action::Stretch | menu::Action::Water => {
+                let (key, minutes, ..) = REMINDERS[if act == menu::Action::Stretch { 0 } else { 1 }];
+                let on = reminder_minutes(key).is_none();
+                save_setting(key, &if on { minutes.to_string() } else { "0".into() });
+            }
+            menu::Action::Meetings => {
+                if setting("calendar").is_some_and(|v| !v.is_empty()) {
+                    clear_setting("calendar");
+                } else {
+                    with_app(|a| {
+                        let t = a.t();
+                        a.scene.wave(t, Some("Add a calendar: kitten-assistant calendar URL"));
+                    });
+                }
+            }
+            menu::Action::Capture => {
+                let on = !capturable();
+                save_setting("window_capture", if on { "1" } else { "0" });
+                apply_capture(hwnd, on);
+            }
             menu::Action::Quit => {
                 close_menu_now();
                 DestroyWindow(hwnd);
@@ -1870,7 +2247,16 @@ mod win {
                 save_setting("position", &format!("{},{}", r.left, r.top));
                 0
             }
+            WM_TIMER if wp == RAISE => {
+                KillTimer(hwnd, RAISE);
+                keep_on_top(hwnd);
+                0
+            }
             WM_TIMER => {
+                if wp == POLL {
+                    // a program that raises its window again on its own is caught here
+                    keep_on_top(hwnd);
+                }
                 with_app(|a| if wp == FRAME { a.frame() } else { a.poll() });
                 0
             }
@@ -2090,7 +2476,10 @@ mod win {
             let (x, y) = (o.x.unwrap_or(cx), o.y.unwrap_or(cy));
             let title = wide("Kitten Assistant");
             let hwnd = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | if topmost() { WS_EX_TOPMOST } else { 0 },
+                WS_EX_LAYERED
+                    | WS_EX_NOACTIVATE
+                    | if capturable() { 0 } else { WS_EX_TOOLWINDOW }
+                    | if topmost() { WS_EX_TOPMOST } else { 0 },
                 class.as_ptr(),
                 title.as_ptr(),
                 WS_POPUP,
@@ -2098,7 +2487,7 @@ mod win {
                 y,
                 w,
                 h,
-                null_mut(),
+                if capturable() { owner() } else { null_mut() },
                 null_mut(),
                 hinst,
                 null(),
@@ -2141,6 +2530,10 @@ mod win {
                 timers: Default::default(),
                 history: Default::default(),
                 sounded: None,
+                stats: Default::default(),
+                reminded: [sessions::now(); 2],
+                meeting: None,
+                calendar: String::new(),
             };
             if setting("history").as_deref() == Some("1") {
                 history::trim(&history::path(&app.status), sessions::now());
@@ -2151,11 +2544,25 @@ mod win {
                     log(&e);
                 }
             }
+            if setting("stream").as_deref() == Some("1") {
+                if let Err(e) = stream::set(true) {
+                    log(&e);
+                }
+            }
+            media::set(setting("now_playing").as_deref() == Some("1"));
             app.poll();
             app.frame();
             APP.with(|a| *a.borrow_mut() = Some(app));
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             SetTimer(hwnd, POLL, 2000, None);
+            // out of context: the callback runs on this thread, from the message loop below
+            {
+                use windows_sys::Win32::UI::Accessibility::SetWinEventHook;
+                let hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, null_mut(), Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT);
+                if hook.is_null() {
+                    log("could not watch for windows coming to the front");
+                }
+            }
             if auto_update() {
                 start_update_checks(hwnd, true);
             }

@@ -13,6 +13,9 @@ use crate::canvas::*;
 mod eggs;
 mod more;
 mod screens;
+mod ticker;
+
+pub use ticker::Ticker;
 
 #[cfg(test)]
 thread_local! {
@@ -787,6 +790,19 @@ pub struct Scene {
     last_t: f64,
     bold: Option<fontdue::Font>,
     regular: Option<fontdue::Font>,
+    /// what the screen shows while the kitten naps, instead of the night sky (right-click > Extras)
+    pub nap_view: Option<NapView>,
+    /// the song playing, on the DJ ticker under the desk (right-click > Extras > Now playing)
+    pub ticker: Option<Ticker>,
+}
+
+/// The napping screen's other looks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NapView {
+    /// CPU and memory in use, 0..1
+    Stats { cpu: f32, ram: f32 },
+    /// the song playing: title and artist (may be empty)
+    Music { title: String, artist: String },
 }
 
 pub(crate) fn load_font(names: &[&str]) -> Option<fontdue::Font> {
@@ -800,6 +816,8 @@ pub(crate) fn load_font(names: &[&str]) -> Option<fontdue::Font> {
 impl Scene {
     pub fn new() -> Self {
         Scene {
+            nap_view: None,
+            ticker: None,
             busy: false,
             task: String::new(),
             others: 0,
@@ -1577,6 +1595,8 @@ impl Scene {
         } else if !self.busy {
             self.zzz(&mut c, tf, p);
         }
+        // the LED sign stands in front of everything but the bubble
+        self.ticker(&mut c, t);
         self.bubble(&mut c, t, p);
     }
 
@@ -2313,6 +2333,8 @@ impl Scene {
                     c.fill(&rrect(x - 2.0, y - 1.0, 4.0, 6.0, 1.0), CODE[0]);
                 }
             }
+        } else if let Some(view) = self.nap_view.as_ref().filter(|_| p.cheer.is_none() && p.greet.is_none()) {
+            self.nap_screen(c, t, view);
         } else {
             // sleepy screen: a moon and twinkling stars
             c.fill(&circle(256.0, 137.0, 7.5), Rgba::rgb(255, 230, 150));
@@ -2332,6 +2354,43 @@ impl Scene {
         c.fill(&poly(&[(203.0, 124.0), (226.0, 124.0), (208.0, 150.0), (203.0, 150.0)]), WHITE.fade(0.10));
         c.clip(None);
         c.stroke(&screen, INK, 1.6);
+    }
+
+    /// The napping screen's other looks (the screen is x 199..277, y 121..181, already clipped and dark).
+    fn nap_screen(&self, c: &mut Canvas, t: f32, view: &NapView) {
+        match view {
+            NapView::Stats { cpu, ram } => {
+                // two meters: a label, a bar that fills, the percent; the bar glows warmer as it fills
+                for (i, (name, v)) in [("CPU", *cpu), ("RAM", *ram)].iter().enumerate() {
+                    let y = 133.0 + i as f32 * 24.0;
+                    self.label(c, 8.0, 214.0, y + 3.0, name, Rgba::rgb(200, 196, 235));
+                    c.fill(&rrect(226.0, y - 4.0, 34.0, 8.0, 4.0), Rgba::rgb(64, 60, 90));
+                    let v = v.clamp(0.0, 1.0);
+                    let col = if v > 0.85 { RED } else if v > 0.6 { SAND } else { GREEN };
+                    if v > 0.01 {
+                        c.fill(&rrect(226.0, y - 4.0, (34.0 * v).max(8.0), 8.0, 4.0), col);
+                    }
+                    self.label(c, 7.5, 268.0, y + 3.0, &format!("{:.0}", v * 100.0), Rgba::rgb(230, 226, 255));
+                }
+            }
+            NapView::Music { .. } => {
+                // notes rising from a little speaker, bobbing in time
+                c.fill(&rrect(209.0, 150.0, 14.0, 20.0, 3.0), Rgba::rgb(96, 90, 130));
+                c.fill(&circle(216.0, 156.0, 3.0), Rgba::rgb(40, 38, 58));
+                c.fill(&circle(216.0, 165.0, 2.0), Rgba::rgb(40, 38, 58));
+                let cols = [Rgba::rgb(255, 214, 102), Rgba::rgb(240, 150, 170), Rgba::rgb(126, 232, 170)];
+                for i in 0..3 {
+                    let k = ((t * 0.45 + i as f32 / 3.0) % 1.0) as f32;
+                    let x = 232.0 + i as f32 * 12.0 + 3.0 * (t * 2.0 + i as f32).sin();
+                    let y = 170.0 - k * 40.0;
+                    let a = if k < 0.15 { k / 0.15 } else if k > 0.8 { (1.0 - k) / 0.2 } else { 1.0 };
+                    let col = cols[i].fade(a);
+                    c.fill(&oval(x - 3.2, y - 2.2, 6.4, 4.6), col);
+                    c.stroke(&line(x + 2.7, y, x + 2.7, y - 11.0), col, 1.4);
+                    c.stroke(&line(x + 2.7, y - 11.0, x + 6.5, y - 8.0), col, 1.4);
+                }
+            }
+        }
     }
 
     fn body(&self, c: &mut Canvas, p: &Pose) {
@@ -2817,6 +2876,9 @@ impl Scene {
             }
         } else if p.cheer.is_some() {
             (if p.up_to_date.is_some() { "up to date!" } else { "all done!" }.to_string(), None)
+        } else if let Some(NapView::Music { title, artist }) = &self.nap_view {
+            // (no music note: the bubble's fonts have no glyph for one)
+            (format!("napping to {title}"), (!artist.is_empty()).then(|| artist.clone()))
         } else {
             ("napping... no jobs right now".to_string(), None)
         };

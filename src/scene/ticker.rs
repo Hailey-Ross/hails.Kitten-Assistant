@@ -1,0 +1,315 @@
+//! The DJ LED sign in front of the desk (right-click > Extras > Now playing): a dot-matrix board that steps the song
+//! playing, its artist and album and the time into it across, one column of dots at a time, beside
+//! a spectrum analyzer with falling peak caps. Shown busy or napping, while something plays.
+
+use super::*;
+use tiny_skia::PathBuilder;
+
+/// What the sign shows, read from Windows' media controls.
+pub struct Ticker {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// seconds into the song at scene time `at`, and its length (0 = not known)
+    pub pos: f32,
+    pub len: f32,
+    pub at: f64,
+    /// the scene time this song came on: the scroll starts there, at the title
+    pub since: f64,
+    /// the analyzer's bars and peak caps (0..1) from the playing app's sound; None draws a made-up dance (snapshots)
+    pub levels: Option<([f32; BARS], [f32; BARS])>,
+}
+
+/// The sign's box and its dark face.
+const BOX: (f32, f32, f32, f32) = (14.0, 215.0, 272.0, 34.0);
+const FACE: (f32, f32, f32, f32) = (18.0, 218.0, 264.0, 29.0);
+/// The dot matrix: left edge, first row's center, dot pitch, columns, rows.
+const MX: f32 = 76.5;
+const MY: f32 = 222.0;
+const PITCH: f32 = 3.0;
+const COLS: usize = 67;
+const ROWS: usize = 7;
+/// the progress row under the text
+const PROGRESS_Y: f32 = 244.5;
+/// columns stepped a second
+const STEP: f64 = 14.0;
+/// The analyzer: bars, segments a bar, its left edge and bottom.
+pub const BARS: usize = 8;
+const SEGS: usize = 8;
+const EQ_X: f32 = 22.5;
+const EQ_BOTTOM: f32 = 243.5;
+
+const UNLIT: Rgba = Rgba::rgb(46, 30, 30);
+const AMBER: Rgba = Rgba::rgb(255, 176, 40);
+
+/// The classic 5x7 LED font, ' ' to '~': five columns, bit 0 the top row.
+const FONT: [[u8; 5]; 95] = [
+    [0x00, 0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x5F, 0x00, 0x00], [0x00, 0x07, 0x00, 0x07, 0x00],
+    [0x14, 0x7F, 0x14, 0x7F, 0x14], [0x24, 0x2A, 0x7F, 0x2A, 0x12], [0x23, 0x13, 0x08, 0x64, 0x62],
+    [0x36, 0x49, 0x56, 0x20, 0x50], [0x00, 0x05, 0x03, 0x00, 0x00], [0x00, 0x1C, 0x22, 0x41, 0x00],
+    [0x00, 0x41, 0x22, 0x1C, 0x00], [0x2A, 0x1C, 0x7F, 0x1C, 0x2A], [0x08, 0x08, 0x3E, 0x08, 0x08],
+    [0x00, 0x50, 0x30, 0x00, 0x00], [0x08, 0x08, 0x08, 0x08, 0x08], [0x00, 0x60, 0x60, 0x00, 0x00],
+    [0x20, 0x10, 0x08, 0x04, 0x02], [0x3E, 0x51, 0x49, 0x45, 0x3E], [0x00, 0x42, 0x7F, 0x40, 0x00],
+    [0x42, 0x61, 0x51, 0x49, 0x46], [0x21, 0x41, 0x45, 0x4B, 0x31], [0x18, 0x14, 0x12, 0x7F, 0x10],
+    [0x27, 0x45, 0x45, 0x45, 0x39], [0x3C, 0x4A, 0x49, 0x49, 0x30], [0x01, 0x71, 0x09, 0x05, 0x03],
+    [0x36, 0x49, 0x49, 0x49, 0x36], [0x06, 0x49, 0x49, 0x29, 0x1E], [0x00, 0x36, 0x36, 0x00, 0x00],
+    [0x00, 0x56, 0x36, 0x00, 0x00], [0x08, 0x14, 0x22, 0x41, 0x00], [0x14, 0x14, 0x14, 0x14, 0x14],
+    [0x00, 0x41, 0x22, 0x14, 0x08], [0x02, 0x01, 0x51, 0x09, 0x06], [0x32, 0x49, 0x79, 0x41, 0x3E],
+    [0x7E, 0x11, 0x11, 0x11, 0x7E], [0x7F, 0x49, 0x49, 0x49, 0x36], [0x3E, 0x41, 0x41, 0x41, 0x22],
+    [0x7F, 0x41, 0x41, 0x22, 0x1C], [0x7F, 0x49, 0x49, 0x49, 0x41], [0x7F, 0x09, 0x09, 0x09, 0x01],
+    [0x3E, 0x41, 0x49, 0x49, 0x7A], [0x7F, 0x08, 0x08, 0x08, 0x7F], [0x00, 0x41, 0x7F, 0x41, 0x00],
+    [0x20, 0x40, 0x41, 0x3F, 0x01], [0x7F, 0x08, 0x14, 0x22, 0x41], [0x7F, 0x40, 0x40, 0x40, 0x40],
+    [0x7F, 0x02, 0x0C, 0x02, 0x7F], [0x7F, 0x04, 0x08, 0x10, 0x7F], [0x3E, 0x41, 0x41, 0x41, 0x3E],
+    [0x7F, 0x09, 0x09, 0x09, 0x06], [0x3E, 0x41, 0x51, 0x21, 0x5E], [0x7F, 0x09, 0x19, 0x29, 0x46],
+    [0x46, 0x49, 0x49, 0x49, 0x31], [0x01, 0x01, 0x7F, 0x01, 0x01], [0x3F, 0x40, 0x40, 0x40, 0x3F],
+    [0x1F, 0x20, 0x40, 0x20, 0x1F], [0x3F, 0x40, 0x38, 0x40, 0x3F], [0x63, 0x14, 0x08, 0x14, 0x63],
+    [0x07, 0x08, 0x70, 0x08, 0x07], [0x61, 0x51, 0x49, 0x45, 0x43], [0x00, 0x7F, 0x41, 0x41, 0x00],
+    [0x02, 0x04, 0x08, 0x10, 0x20], [0x00, 0x41, 0x41, 0x7F, 0x00], [0x04, 0x02, 0x01, 0x02, 0x04],
+    [0x40, 0x40, 0x40, 0x40, 0x40], [0x00, 0x01, 0x02, 0x04, 0x00], [0x20, 0x54, 0x54, 0x54, 0x78],
+    [0x7F, 0x48, 0x44, 0x44, 0x38], [0x38, 0x44, 0x44, 0x44, 0x20], [0x38, 0x44, 0x44, 0x48, 0x7F],
+    [0x38, 0x54, 0x54, 0x54, 0x18], [0x08, 0x7E, 0x09, 0x01, 0x02], [0x0C, 0x52, 0x52, 0x52, 0x3E],
+    [0x7F, 0x08, 0x04, 0x04, 0x78], [0x00, 0x44, 0x7D, 0x40, 0x00], [0x20, 0x40, 0x44, 0x3D, 0x00],
+    [0x7F, 0x10, 0x28, 0x44, 0x00], [0x00, 0x41, 0x7F, 0x40, 0x00], [0x7C, 0x04, 0x18, 0x04, 0x78],
+    [0x7C, 0x08, 0x04, 0x04, 0x78], [0x38, 0x44, 0x44, 0x44, 0x38], [0x7C, 0x14, 0x14, 0x14, 0x08],
+    [0x08, 0x14, 0x14, 0x18, 0x7C], [0x7C, 0x08, 0x04, 0x04, 0x08], [0x48, 0x54, 0x54, 0x54, 0x20],
+    [0x04, 0x3F, 0x44, 0x40, 0x20], [0x3C, 0x40, 0x40, 0x20, 0x7C], [0x1C, 0x20, 0x40, 0x20, 0x1C],
+    [0x3C, 0x40, 0x30, 0x40, 0x3C], [0x44, 0x28, 0x10, 0x28, 0x44], [0x0C, 0x50, 0x50, 0x50, 0x3C],
+    [0x44, 0x64, 0x54, 0x4C, 0x44], [0x00, 0x08, 0x36, 0x41, 0x00], [0x00, 0x00, 0x7F, 0x00, 0x00],
+    [0x00, 0x41, 0x36, 0x08, 0x00], [0x10, 0x08, 0x08, 0x10, 0x08],
+];
+/// the diamond between the pieces
+const DIAMOND: [u8; 5] = [0x08, 0x1C, 0x3E, 0x1C, 0x08];
+
+/// m:ss, the minutes padded to `digits` so the time keeps one width all song long.
+fn mmss(s: f32, digits: usize) -> String {
+    let s = s.max(0.0) as u32;
+    format!("{:0digits$}:{:02}", s / 60, s % 60)
+}
+
+/// Accented Latin letters to the plain ones the LED font has.
+fn plain(ch: char) -> char {
+    match ch {
+        'à'..='å' => 'a', 'À'..='Å' => 'A', 'è'..='ë' => 'e', 'È'..='Ë' => 'E', 'ì'..='ï' => 'i', 'Ì'..='Ï' => 'I',
+        'ò'..='ö' | 'ø' => 'o', 'Ò'..='Ö' | 'Ø' => 'O', 'ù'..='ü' => 'u', 'Ù'..='Ü' => 'U', 'ñ' => 'n', 'Ñ' => 'N',
+        'ç' => 'c', 'Ç' => 'C', 'ý' | 'ÿ' => 'y', 'Ý' => 'Y', 'ß' => 's', '‘' | '’' | '´' => '\'', '“' | '”' => '"',
+        '–' | '—' => '-', '…' => '.', '\u{a0}' => ' ',
+        c => c,
+    }
+}
+
+/// One character's columns of dots: the LED font, trimmed to its ink, or for anything outside it the regular font
+/// drawn small and thresholded onto the same seven rows.
+fn glyph(font: Option<&fontdue::Font>, ch: char) -> Vec<u8> {
+    let ch = plain(ch);
+    if ch == ' ' {
+        return vec![0; 3];
+    }
+    if (' '..='~').contains(&ch) {
+        let g = FONT[ch as usize - 32];
+        // digits keep their full five columns, so a ticking time never changes the strip's length
+        if ch.is_ascii_digit() {
+            return g.to_vec();
+        }
+        let first = g.iter().position(|&b| b != 0).unwrap_or(0);
+        let last = g.iter().rposition(|&b| b != 0).unwrap_or(4);
+        return g[first..=last].to_vec();
+    }
+    let Some(font) = font else { return DIAMOND.to_vec() };
+    let (m, cov) = font.rasterize(ch, 10.0);
+    let mut cols = vec![0u8; m.width];
+    for yy in 0..m.height {
+        // rows counted up from the baseline (row 6 sits on it)
+        let row = 6 - ((m.height - 1 - yy) as i32 + m.ymin);
+        if !(0..ROWS as i32).contains(&row) {
+            continue;
+        }
+        for (x, col) in cols.iter_mut().enumerate() {
+            if cov[yy * m.width + x] > 110 {
+                *col |= 1 << row;
+            }
+        }
+    }
+    while cols.last() == Some(&0) {
+        cols.pop();
+    }
+    while cols.first() == Some(&0) {
+        cols.remove(0);
+    }
+    if cols.is_empty() { vec![0; 3] } else { cols }
+}
+
+/// A made-up music level for bar `i` (0 bass .. 7 treble) at time t, for snapshots: the low bars kick on the beat.
+fn level(i: usize, t: f32) -> f32 {
+    let f = i as f32;
+    let beat = (t * 2.0 * PI * 2.0).sin().max(0.0).powi(6) * (1.0 - f / BARS as f32) * 0.45;
+    let wave = 0.22 * (t * (3.1 + 0.7 * f) + 1.3 * f).sin() + 0.16 * (t * (7.3 - 0.4 * f) + 2.1 * f).sin();
+    (0.42 - 0.03 * f + wave + beat).clamp(0.05, 1.0)
+}
+
+impl Ticker {
+    /// Seconds into the song at scene time `t`.
+    fn pos_at(&self, t: f64) -> f32 {
+        let p = self.pos + (t - self.at).max(0.0) as f32;
+        if self.len > 0.0 { p.min(self.len) } else { p }
+    }
+
+    /// The pieces that go by, each in its own color.
+    fn pieces(&self, t: f64) -> Vec<(String, Rgba)> {
+        let mut v = vec![(self.title.clone(), AMBER)];
+        if !self.artist.is_empty() {
+            v.push((self.artist.clone(), Rgba::rgb(255, 84, 70)));
+        }
+        if !self.album.is_empty() && self.album != self.title {
+            v.push((self.album.clone(), Rgba::rgb(90, 180, 255)));
+        }
+        let pos = self.pos_at(t);
+        let digits = ((self.len.max(pos) as u32 / 60).max(1)).to_string().len();
+        v.push((if self.len > 0.0 { format!("{} / {}", mmss(pos, digits), mmss(self.len, digits)) } else { mmss(pos, digits) }, GREEN));
+        v
+    }
+}
+
+/// Round dots of one size and color, filled as one path.
+fn dots(c: &mut Canvas, pts: &[(f32, f32)], r: f32, col: Rgba) {
+    if pts.is_empty() {
+        return;
+    }
+    let mut pb = PathBuilder::new();
+    for &(x, y) in pts {
+        pb.push_circle(x, y, r);
+    }
+    if let Some(p) = pb.finish() {
+        c.fill(&p, col);
+    }
+}
+
+impl Scene {
+    pub(super) fn ticker(&self, c: &mut Canvas, t: f64) {
+        let Some(k) = self.ticker.as_ref() else { return };
+        let tf = t as f32;
+        // the box: a dark metal bezel round a black face, a thin divider between the analyzer and the text
+        let (bx, by, bw, bh) = BOX;
+        c.blob(&rrect(bx, by, bw, bh, 5.0), Rgba::rgb(40, 38, 48));
+        c.stroke(&line(bx + 5.0, by + 1.6, bx + bw - 5.0, by + 1.6), WHITE.fade(0.18), 1.0);
+        let (fx, fy, fw, fh) = FACE;
+        c.fill(&rrect(fx, fy, fw, fh, 3.0), Rgba::rgb(10, 9, 13));
+        c.stroke(&line(MX - 4.0, fy + 2.0, MX - 4.0, fy + fh - 2.0), Rgba::rgb(40, 38, 48), 1.0);
+
+        // the spectrum analyzer: segments light from the bottom, green, then yellow, then red, each bar with a peak
+        // cap that holds and then falls
+        let seg_col = |j: usize| if j < 5 { GREEN } else if j < 7 { SAND } else { RED };
+        let mut lit: Vec<Vec<(f32, f32)>> = vec![Vec::new(); 3];
+        let mut dim: Vec<Vec<(f32, f32)>> = vec![Vec::new(); 3];
+        let mut caps = Vec::new();
+        for i in 0..BARS {
+            let (lv, peak) = match &k.levels {
+                Some((l, p)) => (l[i], p[i]),
+                None => {
+                    let peak = (0..16)
+                        .map(|s| level(i, tf - s as f32 * 0.05) - s as f32 * 0.05 * 0.9)
+                        .fold(0.0f32, f32::max);
+                    (level(i, tf), peak)
+                }
+            };
+            let n = (lv * SEGS as f32).round() as usize;
+            // no cap while the bar is silent
+            let cap = if peak > 0.03 { ((peak * SEGS as f32).ceil() as usize).clamp(1, SEGS) } else { 0 };
+            let x = EQ_X + i as f32 * 6.0;
+            for j in 0..SEGS {
+                let y = EQ_BOTTOM - 2.0 - j as f32 * 3.0;
+                let band = if j < 5 { 0 } else if j < 7 { 1 } else { 2 };
+                if j < n {
+                    lit[band].push((x, y));
+                } else if j + 1 == cap {
+                    caps.push((x, y));
+                } else {
+                    dim[band].push((x, y));
+                }
+            }
+        }
+        let seg = |c: &mut Canvas, pts: &[(f32, f32)], col: Rgba| {
+            if pts.is_empty() {
+                return;
+            }
+            let mut pb = PathBuilder::new();
+            for &(x, y) in pts {
+                pb.push_rect(tiny_skia::Rect::from_xywh(x, y, 4.0, 2.0).unwrap());
+            }
+            if let Some(p) = pb.finish() {
+                c.fill(&p, col);
+            }
+        };
+        for (band, j) in [(0, 0), (1, 5), (2, 7)] {
+            seg(c, &dim[band], seg_col(j).fade(0.13));
+            seg(c, &lit[band], seg_col(j));
+        }
+        seg(c, &caps, WHITE.fade(0.9));
+
+        // the dot matrix: the pieces laid out as columns of dots with a diamond between them, stepped one column at a
+        // time
+        let font = self.regular.as_ref().or(self.bold.as_ref());
+        let pieces = k.pieces(t);
+        let mut strip: Vec<(u8, usize)> = Vec::new();
+        for (pi, (s, _)) in pieces.iter().enumerate() {
+            for ch in s.chars() {
+                for col in glyph(font, ch) {
+                    strip.push((col, pi));
+                }
+                strip.push((0, pi));
+            }
+            strip.extend([(0, pi); 3]);
+            strip.extend(DIAMOND.iter().map(|&b| (b, usize::MAX)));
+            strip.extend([(0, pi); 4]);
+        }
+        let len = strip.len().max(1);
+        let off = ((t - k.since).max(0.0) * STEP) as usize % len;
+        let mut on: Vec<Vec<(f32, f32)>> = vec![Vec::new(); pieces.len() + 1];
+        let mut off_dots = Vec::with_capacity(COLS * ROWS);
+        for x in 0..COLS {
+            let (bits, pi) = strip[(off + x) % len];
+            let group = pi.min(pieces.len());
+            for r in 0..ROWS {
+                let pt = (MX + x as f32 * PITCH, MY + r as f32 * PITCH);
+                if bits >> r & 1 == 1 {
+                    on[group].push(pt);
+                } else {
+                    off_dots.push(pt);
+                }
+            }
+        }
+        dots(c, &off_dots, 1.0, UNLIT);
+        for (g, pts) in on.iter().enumerate() {
+            let col = pieces.get(g).map_or(Rgba::rgb(220, 220, 235), |p| p.1);
+            // a soft glow, the lit dot, a hot center
+            dots(c, pts, 1.9, col.fade(0.22));
+            dots(c, pts, 1.15, col);
+            dots(c, pts, 0.45, WHITE.fade(0.55));
+        }
+
+        // how far into the song: a row of small dots that fill from the left
+        if k.len > 0.0 {
+            let f = (k.pos_at(t) / k.len).clamp(0.0, 1.0);
+            let filled = (f * COLS as f32).round() as usize;
+            let row: Vec<(f32, f32)> = (0..COLS).map(|x| (MX + x as f32 * PITCH, PROGRESS_Y)).collect();
+            dots(c, &row[filled.min(COLS)..], 0.7, UNLIT);
+            dots(c, &row[..filled.min(COLS)], 0.8, AMBER.fade(0.85));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The time ticks every second: its width on the sign must not change, or the whole strip jumps.
+    #[test]
+    fn the_time_keeps_one_width() {
+        let width = |s: &str| s.chars().map(|c| glyph(None, c).len() + 1).sum::<usize>();
+        let w = width(&format!("{} / {}", mmss(0.0, 1), mmss(237.0, 1)));
+        for sec in [1.0, 11.0, 61.0, 71.0, 111.0, 199.0] {
+            assert_eq!(width(&format!("{} / {}", mmss(sec, 1), mmss(237.0, 1))), w, "at {sec} s");
+        }
+        // songs past ten minutes pad the minutes the whole way
+        assert_eq!(mmss(65.0, 2), "01:05");
+    }
+}

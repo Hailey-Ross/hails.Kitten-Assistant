@@ -100,6 +100,8 @@ impl<'a> Canvas<'a> {
         let mut pen = x * self.sc + self.ox;
         let base = baseline * self.sc + self.oy;
         let (w, h) = (self.pix.width() as i32, self.pix.height() as i32);
+        // the clip applies to text too
+        let mask = self.clip.as_ref().map(|m| m.data());
         let data = self.pix.data_mut();
         for ch in s.chars() {
             let (m, cov) = glyph(font, ch, px);
@@ -115,7 +117,10 @@ impl<'a> Canvas<'a> {
                     if pxl < 0 || pxl >= w {
                         continue;
                     }
-                    let a = cov[yy * m.width + xx] as u32 * c.3 as u32 / 255;
+                    let mut a = cov[yy * m.width + xx] as u32 * c.3 as u32 / 255;
+                    if let Some(mk) = mask {
+                        a = a * mk[(py * w + pxl) as usize] as u32 / 255;
+                    }
                     if a == 0 {
                         continue;
                     }

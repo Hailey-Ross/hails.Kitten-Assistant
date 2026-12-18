@@ -161,8 +161,8 @@ kitten-assistant history              what ran today and for how long (history o
 kitten-assistant quit                 close the running kitten
 kitten-assistant snapshot out.png     render one frame to a PNG, no window
 kitten-assistant update               check for a newer release now and install it
-kitten-assistant version              show the version (in a message box)
-kitten-assistant help                 show the command summary (in a message box; also -h, --help)
+kitten-assistant version              print the version (also --version)
+kitten-assistant help                 print the command summary (also --help, -h, /?)
 ```
 
 - **No kitten running?** `say` starts one, watching the same status file. `idle` does not.
@@ -184,8 +184,7 @@ kitten-assistant help                 show the command summary (in a message box
 - **Never start a status with `--`.** Anything that starts with `--` is read as an option, even
   inside quotes and even after `say`. `kitten-assistant "--check-assets hang"` or
   `kitten-assistant say Building --release` (unquoted) is an unknown option: the status is not
-  written, and a message box with the error opens and keeps the call waiting until someone
-  clicks OK, so a script that waits on it hangs. A bare `--` only ends the options for `wrap`
+  written, and the error is printed (starting with `kitten-assistant:`) with exit code 1. A bare `--` only ends the options for `wrap`
   (everything after it is the program to run). Put a word in front (`kitten-assistant "Check: --check-assets hang"`), quote the whole line,
   or write the status file directly.
 
@@ -210,12 +209,10 @@ kitten-assistant help                 show the command summary (in a message box
 - `quit` closes the running kitten wherever it is. It does nothing if none is running.
 - Only one kitten runs at a time. Starting a second one does nothing, so it is safe to put
   `kitten-assistant` at the top of every script.
-- `status`, `sessions`, `do` and `wrap` are made for other programs: they print to the terminal, and their errors
-  are printed too (starting with `kitten-assistant:`) with exit code 1, never a message box.
-- The exe is a windowed app, so apart from those it prints nothing to the terminal: `help`, `version` and errors
-  (for example a status folder that does not exist) show a message box, and the call does not
-  return until it is closed. Errors are also written to `%TEMP%\kitten-assistant.log`, except
-  a mistyped or unknown option (see above), which only shows the message box.
+- `help`, `version`, `status`, `sessions`, `do` and `wrap` print to the terminal. Every error is printed too (starting
+  with `kitten-assistant:`) with exit code 1, and written to `%TEMP%\kitten-assistant.log`.
+- A message box only opens when there is no terminal or pipe to print to at all, for example `help` from a shortcut
+  or a double-click. A script or a program calling the exe never gets a window it has to click away.
 - **In PowerShell, add `| Out-Null`** to `say` and `idle` (for example
   `kitten-assistant say "Backup" | Out-Null`). PowerShell does not wait for windowed apps, so
   without it the next line of your script can run before the file is written. Command Prompt
@@ -714,7 +711,7 @@ Leave out `--bg` for a transparent background.
 | It keeps typing after the job ended            | The job stopped before it wrote `idle`. Use `finally` / `trap` ([section 6](#always-go-back-to-idle)). |
 | The text is cut off with "…"                   | Two lines are supported; longer text may overfill, then is cut. Shorten the line and put the important words first.        |
 | It naps although PowerShell wrote the file     | Windows PowerShell's `>` and `Out-File` write UTF-16, which the kitten cannot read. Use `Set-Content` or `kitten-assistant say` ([section 2](#2-how-the-kitten-decides-what-to-show)). |
-| A script hangs on a `kitten-assistant` call    | A message box is waiting for OK (it may be behind other windows). Usually the status started with `--` and was read as an option; see [section 3](#3-commands). `help` and `version` also wait for OK. |
+| A script hangs on a `kitten-assistant` call    | A message box is waiting for OK (it may be behind other windows). That only happens when the call has no terminal or pipe to print to, for example from a shortcut or a scheduled task with no window: pipe its output (`| Out-Null` in PowerShell) or run it from a terminal. The error inside is usually a status that started with `--`; see [section 3](#3-commands). |
 | The kitten is on the wrong screen             | Right-click it, open **Monitor** and pick the display. Deleting `kitten-assistant.ini` next to the exe forgets this and every other saved choice. |
 | Nothing happens when I start it                | A kitten is already running (maybe dragged off-screen): run `kitten-assistant quit`, then start it again. |
 | An error message box appears                   | The message is also in `%TEMP%\kitten-assistant.log`.                           |

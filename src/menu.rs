@@ -18,6 +18,16 @@ pub enum Action {
     History,
     Today,
     CheckUpdate,
+    Stream,
+    StreamUrl,
+    Capture,
+    Alerts,
+    AlertUrl,
+    Stats,
+    Music,
+    Stretch,
+    Water,
+    Meetings,
     Quit,
     SizeAuto,
     Size(usize),
@@ -31,10 +41,14 @@ enum Page {
     Monitor,
     Color,
     Size,
+    Stream,
+    Extras,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Icon {
+    Stream,
+    Extras,
     Corner,
     Monitor,
     Color,
@@ -73,6 +87,17 @@ pub struct Info {
     /// right-click > Sounds and Keep a history are on
     pub sound: bool,
     pub history: bool,
+    /// right-click > Streaming: the browser source is on, the window shows in capture lists
+    pub stream: bool,
+    pub capture: bool,
+    /// Streaming > Stream alerts: the local endpoint is on
+    pub alerts: bool,
+    /// right-click > Extras
+    pub stats: bool,
+    pub music: bool,
+    pub stretch: bool,
+    pub water: bool,
+    pub meetings: bool,
 }
 
 fn version_text() -> String {
@@ -115,10 +140,10 @@ const DIVIDER: Rgba = Rgba::rgb(236, 222, 206);
 
 /// The window size the menu needs (design pixels): the largest card plus the margin.
 pub fn window_size() -> (f32, f32) {
-    let pages = [Page::Main, Page::Monitor, Page::Color, Page::Size];
-    // the size page is the tallest list; monitors are few
+    let pages = [Page::Main, Page::Monitor, Page::Color, Page::Size, Page::Stream, Page::Extras];
+    // the main page is the tallest list (12 rows, the version line and two dividers); monitors are few
     let w = pages.iter().map(|&p| card_width(p)).fold(0.0, f32::max);
-    let h = (HEADER + PAD * 2.0 + 10.0 * ROW).max(HEADER + grid_height() + FOOTER + PAD * 2.0);
+    let h = (HEADER + PAD * 2.0 + 12.0 * ROW).max(HEADER + grid_height() + FOOTER + PAD * 2.0);
     (w + MARGIN * 2.0, h + MARGIN * 2.0)
 }
 
@@ -127,6 +152,8 @@ fn card_width(p: Page) -> f32 {
         Page::Main => 196.0,
         Page::Monitor => 236.0,
         Page::Size => 236.0,
+        Page::Stream => 236.0,
+        Page::Extras => 236.0,
         Page::Color => PAD * 2.0 + COLS as f32 * TILE + (COLS - 1) as f32 * TILE_GAP,
     }
 }
@@ -220,6 +247,8 @@ impl Menu {
                 Row { go: Some(Page::Size), ..row("Size", Icon::Size) },
                 Row { act: Some(Action::Topmost), check: Some(self.info.topmost), ..row("Always on top", Icon::Pin) },
                 Row { act: Some(Action::Sound), check: Some(self.info.sound), ..row("Sounds", Icon::Bell) },
+                Row { go: Some(Page::Stream), ..row("Streaming", Icon::Stream) },
+                Row { go: Some(Page::Extras), ..row("Extras", Icon::Extras) },
                 Row { act: Some(Action::History), check: Some(self.info.history), gap: true, ..row("Keep a history", Icon::Clock) },
                 Row { act: Some(Action::Today), ..row("What ran today", Icon::List) },
                 Row { act: Some(Action::CheckUpdate), gap: true, ..row("Check for Update", Icon::Update) },
@@ -239,6 +268,20 @@ impl Menu {
                 }));
                 v
             }
+            Page::Stream => vec![
+                Row { act: Some(Action::Stream), check: Some(self.info.stream), ..row("Browser source", Icon::None) },
+                Row { act: Some(Action::StreamUrl), ..row("Copy browser source URL", Icon::None) },
+                Row { act: Some(Action::Capture), check: Some(self.info.capture), gap: true, ..row("Show in Window Capture", Icon::None) },
+                Row { act: Some(Action::Alerts), check: Some(self.info.alerts), gap: true, ..row("Stream alerts", Icon::None) },
+                Row { act: Some(Action::AlertUrl), ..row("Copy alert URL", Icon::None) },
+            ],
+            Page::Extras => vec![
+                Row { act: Some(Action::Stats), check: Some(self.info.stats), ..row("PC stats while napping", Icon::None) },
+                Row { act: Some(Action::Music), check: Some(self.info.music), ..row("Now playing", Icon::None) },
+                Row { act: Some(Action::Stretch), check: Some(self.info.stretch), gap: true, ..row("Stretch reminders", Icon::None) },
+                Row { act: Some(Action::Water), check: Some(self.info.water), ..row("Water reminders", Icon::None) },
+                Row { act: Some(Action::Meetings), check: Some(self.info.meetings), gap: true, ..row("Meeting heads-up", Icon::None) },
+            ],
             Page::Color => Vec::new(),
         }
     }
@@ -249,6 +292,8 @@ impl Menu {
             Page::Monitor => "Monitor",
             Page::Color => "Color",
             Page::Size => "Size",
+            Page::Stream => "Streaming",
+            Page::Extras => "Extras",
         }
     }
 
@@ -619,6 +664,32 @@ fn icon(c: &mut Canvas, icon: Icon, x: f32, y: f32, hot: bool, t: f32) {
     let col = if hot { ACCENT } else { SOFT };
     match icon {
         Icon::None => {}
+        Icon::Extras => {
+            // a little star that turns while hovered
+            let a0 = -PI / 2.0 + wig * 0.15;
+            let pts: Vec<(f32, f32)> = (0..10)
+                .map(|i| {
+                    let a = a0 + i as f32 * PI / 5.0;
+                    let r = if i % 2 == 0 { 7.0 } else { 3.0 };
+                    (x + r * a.cos(), y + 0.5 + r * a.sin())
+                })
+                .collect();
+            c.fill(&poly(&pts), col);
+        }
+        Icon::Stream => {
+            // a dot sending out waves, which pulse while hovered
+            c.fill(&circle(x - 4.0, y, 2.0), col);
+            for (i, r) in [4.5f32, 8.0].iter().enumerate() {
+                let r = r + if hot { 0.6 * (t * 6.0 - i as f32).sin() } else { 0.0 };
+                let pts: Vec<(f32, f32)> = (0..=10)
+                    .map(|k| {
+                        let a = -0.8 + 1.6 * k as f32 / 10.0;
+                        (x - 4.0 + r * a.cos(), y + r * a.sin())
+                    })
+                    .collect();
+                c.stroke(&polyline(&pts), col, 1.6);
+            }
+        }
         Icon::Corner => {
             c.stroke(&rrect(x - 7.0, y - 6.0, 14.0, 12.0, 3.0), col, 1.6);
             c.fill(&rrect(x + 1.5 + wig * 0.5, y + 0.5, 4.0, 3.5, 1.0), col);

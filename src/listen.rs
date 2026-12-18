@@ -7,7 +7,9 @@
 //! POST /say              text=..., and any of session, progress, for, mood, open, attention, steps, step
 //! POST /idle             session=..., cheer=...
 //! POST /do               action=..., text=...
-//! Fields go in the query string or a form body (application/x-www-form-urlencoded).
+//! Fields go in the query string or a form body (application/x-www-form-urlencoded). For stream tools that can only
+//! call a plain URL (alerts on a follow or a raid), say, idle and do also take GET, and the token can go in as
+//! `token=...` instead of the header.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -45,11 +47,27 @@ pub fn token() -> Result<String, String> {
     Ok(t)
 }
 
-/// Starts the server on its own thread. Errors (address in use, no token) are returned and logged by the caller.
+/// Where right-click > Streaming > Stream alerts serves the endpoint.
+pub const DEFAULT_ADDR: &str = "127.0.0.1:47613";
+
+static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Off: every call is answered 404 until it is turned on again (the server itself keeps running).
+pub fn enable(on: bool) {
+    ENABLED.store(on, Ordering::SeqCst);
+}
+
+/// Starts the server on its own thread, once (later calls do nothing). Errors (address in use, no token) are
+/// returned and logged by the caller.
 pub fn start(addr: &str, status: PathBuf) -> Result<(), String> {
+    if STARTED.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let token = token()?;
     let listener = TcpListener::bind(addr).map_err(|e| format!("listen {addr}: {e}"))?;
     crate::log(&format!("listening on {addr}"));
+    STARTED.store(true, Ordering::SeqCst);
     std::thread::spawn(move || {
         for conn in listener.incoming().flatten() {
             if OPEN.load(Ordering::SeqCst) >= MAX_OPEN {
@@ -134,12 +152,12 @@ pub fn parse(raw: &[u8]) -> Option<Request> {
 }
 
 /// Same length and same bytes, without stopping at the first difference.
-fn same(a: &str, b: &str) -> bool {
+pub fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// Reads until the head and its Content-Length body are in, at most MAX_REQUEST bytes.
-fn read_request(conn: &mut TcpStream) -> Option<Vec<u8>> {
+pub fn read_request(conn: &mut TcpStream) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 2048];
     loop {
@@ -186,7 +204,12 @@ fn serve(mut conn: TcpStream, token: &str, status: &Path) -> std::io::Result<()>
     let Some(req) = read_request(&mut conn).as_deref().and_then(parse) else {
         return reply(&mut conn, 400, r#"{"ok":false,"error":"bad request"}"#);
     };
-    if !req.auth.as_deref().is_some_and(|a| same(a, token)) {
+    if !ENABLED.load(Ordering::SeqCst) {
+        return reply(&mut conn, 404, r#"{"ok":false,"error":"the endpoint is off"}"#);
+    }
+    // the token in a header, or as `token=` for stream tools that can only call a plain URL
+    let auth = req.auth.as_deref().or(req.fields.get("token").map(String::as_str));
+    if !auth.is_some_and(|a| same(a, token)) {
         return reply(&mut conn, 401, r#"{"ok":false,"error":"missing or wrong token"}"#);
     }
     let (code, body) = handle(&req, status);
@@ -204,7 +227,8 @@ pub fn handle(req: &Request, status: &Path) -> (u16, String) {
     let ok = || (200, r#"{"ok":true}"#.to_string());
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/status") => (200, crate::status_json(&crate::busy_lines(status), sessions::now())),
-        ("POST", "/say") => {
+        // GET works for these too: stream tools (alerts on a follow or a raid) often only fetch a URL
+        ("POST" | "GET", "/say") => {
             let Some(text) = f("text") else { return err(400, "text is missing") };
             let mut opts = crate::LineOpts::default();
             let parsed = (|| -> Result<(), String> {
@@ -225,7 +249,7 @@ pub fn handle(req: &Request, status: &Path) -> (u16, String) {
                 Err(e) => err(500, &e),
             }
         }
-        ("POST", "/idle") => {
+        ("POST" | "GET", "/idle") => {
             let r = match &session {
                 Some(name) => sessions::idle(status, name),
                 None => std::fs::write(status, "idle").map_err(|e| e.to_string()),
@@ -238,7 +262,7 @@ pub fn handle(req: &Request, status: &Path) -> (u16, String) {
             }
             ok()
         }
-        ("POST", "/do") => {
+        ("POST" | "GET", "/do") => {
             let action = f("action").unwrap_or("").to_ascii_lowercase();
             let Some(i) = crate::ACTIONS.iter().position(|a| *a == action) else { return err(400, "unknown action") };
             match crate::win::act(i, f("text").unwrap_or("")) {
@@ -287,7 +311,8 @@ mod tests {
         assert!(code == 200 && json.contains(r#""session":"web""#), "{json}");
         assert_eq!(handle(&req("POST", "/idle", "session=web"), &status).0, 200);
         assert!(!sessions::file(&status, "web").exists());
-        assert_eq!(handle(&req("GET", "/say", ""), &status).0, 405);
+        assert_eq!(handle(&req("GET", "/say", ""), &status).0, 400, "GET works for say, and still needs text");
+        assert_eq!(handle(&req("POST", "/status", ""), &status).0, 405);
         assert_eq!(handle(&req("GET", "/nope", ""), &status).0, 404);
         std::fs::remove_dir_all(&dir).unwrap();
     }

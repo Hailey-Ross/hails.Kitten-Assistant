@@ -102,7 +102,7 @@ fn parse_info(json: &str) -> Option<(String, u32)> {
 }
 
 /// Windows' own curl.exe, run without a console window.
-fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
+pub(crate) fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
     use std::os::windows::process::CommandExt;
     let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     let out = Command::new(root.join(r"System32\curl.exe"))

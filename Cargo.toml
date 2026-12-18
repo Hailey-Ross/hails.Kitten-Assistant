@@ -14,6 +14,26 @@ publish = false
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
 fontdue = "0.9"
 
+# Windows' media controls and the playing app's sound (right-click > Extras > Now playing): WinRT and COM APIs
+# windows-sys does not cover
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Media",
+    "Media_Control",
+    "Foundation",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+]
+
+# for #[implement] (the audio activation callback)
+[dependencies.windows-core]
+version = "0.62"
+
 [dependencies.windows-sys]
 version = "0.61"
 features = [
@@ -24,9 +44,12 @@ features = [
     "Win32_System_Console",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Time",
+    "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",

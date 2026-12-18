@@ -110,7 +110,7 @@ Together with agentMon's build gate (`agentmon-run`), a long build can show its 
 kitten-assistant wrap --session "my-project build" --line "Building: release" -- agentmon-run -- cargo build --release | Out-Default
 ```
 
-> **Never start a status with `--`.** Anything starting with `--` is read as an option, even inside quotes and even after `say`. `kitten-assistant "--check-assets hang"` is an unknown option: the status is not written, and an error message box opens and keeps the call (and any script waiting on it) stuck until someone clicks OK. Put a word in front instead: `kitten-assistant "Check: --check-assets hang"`.
+> **Never start a status with `--`.** Anything starting with `--` is read as an option, even inside quotes and even after `say`. `kitten-assistant "--check-assets hang"` is an unknown option: the status is not written, and the call prints the error and exits with 1. Put a word in front instead: `kitten-assistant "Check: --check-assets hang"`.
 
 ### The status file
 
@@ -183,19 +183,50 @@ Drag the kitten anywhere with the left mouse button; it remembers the spot and o
 | **Monitor** | a page listing every display (with the number Windows uses in Display settings); pick one and the kitten moves there and starts there from then on |
 | **Color** | a page of portraits, the kitten in each of its 32 coats (tabbies, solids, a tuxedo, pointed, calico and tortoiseshell, and fun ones up to galaxy and rainbow), so you can see a coat before you pick it. Patched coats get new patches each time you pick them |
 | **Size** | a page from 50% to 300%; the kitten resizes at once. **Default** goes back to following your display scaling |
-| **Always on top** | checked keeps the kitten above other windows; unchecked lets them cover it |
+| **Always on top** | checked keeps the kitten above other windows, including programs that make their own window always on top (many games and launchers): when one of those comes to the front, the kitten steps back in front of it. Unchecked lets windows cover it |
 | **Sounds** | checked plays a Windows sound when a problem or a question becomes the line the kitten shows (off by default) |
+| **Streaming** | a page for putting the kitten on stream in OBS or similar software, with or without Always on top, and for stream alerts (see below) |
+| **Extras** | a page of things the kitten can do besides showing your jobs, all off until you turn them on (see below) |
 | **Keep a history** | checked keeps a list of every line and how long it ran in `history.tsv` next to the status file, for 30 days (off by default) |
 | **What ran today** | opens today's history in Notepad |
 | **Check for Update** | checks for a newer release now; if there is one, the kitten downloads it, checks it and restarts on it, otherwise it cheers with "up to date" and a green tick on its screen |
 | **Quit** | closes the kitten |
 
-Monitor, Color and Size slide in as pages with a back button. The keyboard works too: the arrow keys move, Enter or Space picks, Left or Backspace goes back, and Escape goes back or closes the menu. Clicking anywhere else closes it.
+### On stream
+
+Right-click > **Streaming** offers two ways to add the kitten to OBS (or any streaming software with the same sources) as a source of its own:
+
+- **Browser source** (the best way): turn it on, and the kitten copies a URL like `http://127.0.0.1:47614/kitten?key=...` to the clipboard and waves. In OBS, add a **Browser** source, paste the URL, and set the width and height to the kitten's size (300 x 250 at 100%). The kitten comes through on a transparent background, whether it is on top, covered by other windows or on another display. **Copy browser source URL** copies it again. The server only answers on this computer, and only with the key (`stream-key.txt` next to the exe; delete it for a new one).
+- **Show in Window Capture**: the kitten shows up in OBS's **Window Capture** list (look for kitten-assistant.exe). It still stays out of the taskbar.
+- **Stream alerts**: turns on the kitten's local endpoint at `127.0.0.1:47613` (only this computer can reach it, and every call needs the token in `listen-token.txt` next to the exe) and copies a ready-made URL that makes the kitten cheer, like `http://127.0.0.1:47613/do?action=cheer&text=Thanks+for+the+follow!&token=...`. Point your stream tool's follow, raid or sub alert at it (Streamer.bot, SAMMI and most others can fetch a URL); change `action` to `wave` or the `text` to your own words. **Copy alert URL** copies it again.
+
+### Extras
+
+Right-click > **Extras** holds the kitten's other jobs. Each one is off until you check it, and none of them gets in the way of the status lines: a job's line always comes first.
+
+| Item | What it does |
+|------|--------------|
+| **PC stats while napping** | while nothing runs, the kitten's screen shows CPU and memory use instead of the night sky |
+| **Now playing** | while music plays (Spotify, a browser, any player Windows shows in its media controls), an LED sign lights up in front of the desk, busy or napping: the song, artist, album and time scroll across it in dot-matrix letters, and a spectrum analyzer dances to the sound of the app that plays it (only that app: other sounds on the PC don't move it; Windows 10 version 2004 or later). The napping bubble says what is playing too |
+| **Stretch reminders** | after 50 minutes at the PC the kitten stretches and asks you to stand up. Time away (5 minutes without a key press or mouse move) starts the count over. `remind_stretch=N` in the ini sets other minutes |
+| **Water reminders** | the same every 60 minutes, with a sip (`remind_water=N`) |
+| **Meeting heads-up** | 10 minutes before each meeting the kitten counts down to it, and says when it starts (`calendar_lead=N` for other minutes). Give it your calendar first: `kitten-assistant calendar URL`, with your calendar's private .ics link (Google Calendar calls it the "secret address in iCal format"; Outlook gives one when you publish a calendar) or an .ics file. `kitten-assistant calendar` shows the next meeting; unchecking the row (or `calendar off`) stops it |
+
+| Now playing | PC stats while napping |
+|-------------|------------------------|
+| ![The kitten typing in a hard hat behind a black LED sign on the front of the desk: a spectrum analyzer with green, yellow and red bars on the left, "Clair de Lune" in amber dot-matrix letters scrolling across the rest](docs/nowplaying.png) | ![The kitten asleep on its keyboard, its screen showing CPU and RAM meters](docs/stats.png) |
+
+Monitor, Color, Size, Streaming and Extras slide in as pages with a back button. The keyboard works too: the arrow keys move, Enter or Space picks, Left or Backspace goes back, and Escape goes back or closes the menu. Clicking anywhere else closes it.
 
 Every choice is saved in `kitten-assistant.ini` next to the exe. Delete that file to go back to all the defaults.
 
 <p align="center">
   <img src="docs/menu.png" alt="The Color page of the menu: a grid of kitten portraits, one per coat, with &quot;Russian blue&quot; under the hovered one" width="420">
+</p>
+
+<p align="center">
+  <img src="docs/menu-streaming.png" alt="The Streaming page of the menu: Browser source (checked), Copy browser source URL, Show in Window Capture, Stream alerts, Copy alert URL" width="300">
+  <img src="docs/menu-extras.png" alt="The Extras page of the menu: PC stats while napping, Now playing, Stretch reminders, Water reminders, Meeting heads-up" width="300">
 </p>
 
 ## Options
@@ -207,19 +238,19 @@ Every choice is saved in `kitten-assistant.ini` next to the exe. Delete that fil
 | `--monitor N` | start on display N and save it as the default |
 | `--x N --y N` | start position in screen pixels (default: bottom-right of the default display) |
 
-Options can go before or after the command. `kitten-assistant version` shows the version and `kitten-assistant help` the command summary, both in a message box.
+Options can go before or after the command. `kitten-assistant version` (or `--version`) prints the version and `kitten-assistant help` (or `--help`, `-h`, `/?`) the command summary. Errors print too, with exit code 1; a message box only opens when there is no terminal to print to, like a shortcut.
 
 ## Found something?
 
 | What you see | What to check |
 |--------------|---------------|
 | The kitten never wakes up | The kitten and your script use different status files. Use the same `--status` path or `KITTEN_STATUS` for both. |
-| A script hangs on a `kitten-assistant` call | A message box is waiting for OK (maybe behind other windows). Usually the status started with `--`. |
+| A script hangs on a `kitten-assistant` call | A message box is waiting for OK (maybe behind other windows). That only happens with no terminal or pipe to print to: pipe the call's output. The error is usually a status that started with `--`. |
 | It keeps typing after the job ended | The job stopped before it wrote `idle`. |
 | Nothing happens when I start it | A kitten is already running (maybe dragged off-screen): run `kitten-assistant quit` and start it again. |
 | My screenshot has no kitten | Ordinary screenshot tools may miss see-through windows. Use `snapshot` (see below). |
 
-Errors are written to `%TEMP%\kitten-assistant.log` (except a mistyped option, which only shows its message box). Still stuck? Open an [issue](https://github.com/Hailey-Ross/hails.Kitten-Assistant/issues/new) with what you did, what you saw and that log.
+Errors are written to `%TEMP%\kitten-assistant.log`. Still stuck? Open an [issue](https://github.com/Hailey-Ross/hails.Kitten-Assistant/issues/new) with what you did, what you saw and that log.
 
 The **[full guide](docs/USAGE.md)** covers every command and option, the status file rules, scripts in several languages, recipes (wrappers, scheduled tasks, jobs on another computer, several jobs at once), the settings file and more troubleshooting.
 
@@ -241,7 +272,13 @@ Changing how it draws? `cargo test --release -- --ignored --nocapture --test-thr
 ```
 src/main.rs     command line, window, timers, see-through window output
 src/scene.rs    the kitten, its moods, the desk and computer, and their animation
-src/scene/      the computer's screens for each mood
+src/scene/      the computer's screens for each mood, and the LED sign (ticker.rs)
+src/stream.rs   the browser source for OBS
+src/listen.rs   the local endpoint (stream alerts, other programs)
+src/media.rs    what is playing, from Windows' media controls
+src/viz.rs      the playing app's sound, recorded alone, into the analyzer's bands
+src/calendar.rs the meeting heads-up (.ics calendars)
+src/pcstats.rs  CPU and memory use
 src/brain.rs    what the kitten does: the mood's loop or one short break at a time
 src/menu.rs     the right-click menu (pages, coat portraits, keyboard)
 src/canvas.rs   drawing helpers (shapes, outline, text, word wrap)
@@ -273,9 +310,14 @@ kitten-assistant snapshot waiting.png --busy "Waiting: test results" --minutes 3
 kitten-assistant snapshot problem.png --busy "Failed: release build" --bg 6a8caf
 kitten-assistant snapshot done.png --done --time 3.3 --bg 6a8caf
 kitten-assistant snapshot nap.png --bg 6a8caf
+kitten-assistant snapshot nowplaying.png --busy "Building: release" --nap music --time 0.05 --bg 6a8caf
+kitten-assistant snapshot stats.png --nap stats --bg 6a8caf
+kitten-assistant snapshot menu.png --menu color --hover 10
+kitten-assistant snapshot menu-streaming.png --menu stream
+kitten-assistant snapshot menu-extras.png --menu extras --hover 1
 ```
 
-`--time SECONDS` picks the animation moment and `--scale N` the size (default 2). `--screen N` picks the mood's screen 0-7 (typing: 0 code, 1 progress bars, 2 equalizer, 3 gear, 4 graph), `--sip` draws a coffee sip, `--coat NAME` picks a color (for example `--coat "Gray tabby"`) and `--seed N` moves the patches on patched coats. Leave out `--bg` for a transparent PNG.
+`--time SECONDS` picks the animation moment and `--scale N` the size (default 2). `--screen N` picks the mood's screen 0-7 (typing: 0 code, 1 progress bars, 2 equalizer, 3 gear, 4 graph), `--sip` draws a coffee sip, `--coat NAME` picks a color (for example `--coat "Gray tabby"`) and `--seed N` moves the patches on patched coats. `--nap stats` and `--nap music` show the PC stats screen and the LED sign with a made-up song (its analyzer dances to made-up music too), and `--menu main|monitor|color|size|stream|extras` draws the menu instead (`--hover N` highlights a row or a coat). The menu shots are cropped to the card afterward. Leave out `--bg` for a transparent PNG.
 
 ### A greeting GIF
 
