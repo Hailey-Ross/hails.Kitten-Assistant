@@ -152,13 +152,20 @@ kitten-assistant status --json        the same as JSON, with each line's session
 kitten-assistant sessions             one busy line per row: session, mood, seconds, text (tabs between)
 kitten-assistant sessions clear       end every program's line at once (the kitten naps)
 kitten-assistant do ACTION [TEXT]     make the running kitten act now (sip, refill, stretch, yawn,
-                                      look, wave, cheer); see "Hooking other programs in"
+                                      look, wave, pet, cheer); see "Hooking other programs in"
+kitten-assistant sign TEXT            your own message on the LED sign (--for TIME; sign off clears it;
+                                      sign alone shows it); see section 11
+kitten-assistant ping URL             phone ping when away: an ntfy topic or a Discord webhook URL
+                                      (ping test, ping off, ping alone); see section 11
+kitten-assistant twitch CHANNEL       read a Twitch channel's chat as a guest (twitch off, twitch alone);
+                                      see section 10
 kitten-assistant wrap -- PROGRAM ...  run PROGRAM with a line up, then idle or a Failed line;
                                       exits with PROGRAM's exit code
 kitten-assistant wrap --pid N         the same for a process that is already running
 kitten-assistant watch --log FILE     keep a line current from a job's log file
 kitten-assistant timer TIME [TEXT]    a countdown in the bubble and a cheer at the end
 kitten-assistant timer stop           end the timer early
+kitten-assistant timer focus [W] [B] [N]  focus rounds with breaks (see "Timers")
 kitten-assistant history              what ran today and for how long (history on|off)
 kitten-assistant calendar URL|FILE    count down to each meeting in an .ics calendar (see section 11);
                                       calendar alone shows the next meeting, calendar off stops
@@ -259,7 +266,10 @@ kitten-assistant help                 print the command summary (also --help, -h
 | `--coat NAME`   | snapshot       | the color, as named under right-click > **Color** (any case), for example `"Gray tabby"`; default Orange tabby |
 | `--seed N`      | snapshot       | where the patches sit on patched coats (default 1)              |
 | `--nap stats`   | snapshot       | the PC stats screen (see [Extras](#11-extras)); `--nap music` adds the LED sign with a made-up song, busy or napping |
-| `--menu PAGE`   | snapshot       | draw the right-click menu instead: `main`, `monitor`, `color`, `size`, `stream` or `extras` |
+| `--sign TEXT`   | snapshot       | the LED sign with that message                           |
+| `--onair`       | snapshot       | the headset and ON AIR on the sign                       |
+| `--battery N`   | snapshot       | the low battery screen at N percent                      |
+| `--menu PAGE`   | snapshot       | draw the right-click menu instead: `main`, `board` (Running now), `monitor`, `color`, `size`, `stream` or `extras` |
 | `--hover N`     | snapshot       | with `--menu`, highlight row N (or coat N on the color page), 0 for the first |
 
 Options can go before or after the command: `kitten-assistant say "Backup" --status C:\jobs\status.txt`.
@@ -535,6 +545,13 @@ runs down), and when it runs out the kitten cheers "Focus: time's up!". `timer s
 without a cheer. The timer uses the session `timer` (another with `--session`) and the waiting
 mood (another with `--mood`).
 
+`kitten-assistant timer focus 25m 5m 4` runs focus rounds: "Focus 1 of 4" counts down the work,
+then "Break: stand up, stretch, drink some water" counts down the break while the kitten
+stretches, and after the last round's work it cheers "Focus done: 4 rounds!". The three numbers
+are work, break and rounds (25m, 5m and 4 when left out). The stretch and water reminders wait
+while a session runs, since its breaks do their job. `timer stop` ends it early. The session
+lives in `focus=` in the ini, so it carries on if the kitten restarts.
+
 ### History
 
 Off by default. Turn it on with right-click > **Keep a history** or `kitten-assistant history on`.
@@ -560,6 +577,7 @@ can only fetch a plain URL.
 | `POST /say` (or `GET`) | `text`, and any of `session`, `progress`, `for`, `mood`, `open`, `attention`, `steps`, `step` | `say` |
 | `POST /idle` (or `GET`) | `session`, `cheer` | `idle` |
 | `POST /do` (or `GET`) | `action`, `text` | `do` |
+| `POST /sign` (or `GET`) | `text` (`off` clears it), `for` | `sign` |
 
 Fields go in the query string or a form body:
 
@@ -634,6 +652,11 @@ for that project only), and make sure the assistant can run
   The keyboard works too: arrow keys move, Enter or Space picks, Left or Backspace goes back,
   Escape goes back or closes. A click anywhere else closes it; a click on the kitten itself
   does not (right-click again to start over).
+- **Running now:** double-click the kitten (or right-click > **Running now**) for every busy
+  line: the program, a dot for its mood, how long it has been up. A line with a link (↗)
+  opens it on a click.
+- **Pet it:** stroke its head with the pointer, back and forth. It closes its eyes, leans in
+  and purrs. `kitten-assistant do pet` does the same.
 - **Back to the corner:** right-click the kitten and pick **Back to corner**. This also forgets
   the dragged-to spot, so it starts in the corner again. Picking a display under **Monitor**
   (or `--monitor N`) does the same.
@@ -707,6 +730,17 @@ all the defaults.
 | `remind_water`  | **Water reminders**            | minutes between reminders (`60` when checked); `0` or missing = off |
 | `calendar`      | `kitten-assistant calendar`    | the .ics link or file for the meeting heads-up; removed by unchecking **Meeting heads-up** or `calendar off` |
 | `calendar_lead` | you, by hand                   | minutes of heads-up before a meeting (default `10`)      |
+| `on_air`        | **On air sign**                | `1` or `0` (default)                                     |
+| `obs_port`      | you, by hand                   | OBS's WebSocket port (default: from OBS's settings, else `4455`) |
+| `obs_password`  | you, by hand                   | OBS's WebSocket password (default: from OBS's settings)  |
+| `ping`          | `kitten-assistant ping URL`    | where phone pings go (an https ntfy topic or Discord webhook); removed by unchecking **Phone ping when away** or `ping off` |
+| `ping_after`    | you, by hand                   | minutes a question or problem waits before it is sent (default `5`) |
+| `twitch`        | `kitten-assistant twitch NAME` | the Twitch channel whose chat the kitten reads; removed by unchecking **Twitch chat** or `twitch off` |
+| `battery`       | **Battery heads-up**           | `1` or `0` (default)                                     |
+| `hotkey`        | **Ctrl+Alt+K hides it**        | `1` or `0` (default)                                     |
+| `focus`         | `timer focus`                  | the running focus session (start, work, break, rounds); removed when it ends or by `timer stop` |
+| `quiet`         | **Quiet in games and slideshows** | `1` or `0` (default)                                  |
+| `ping_text`     | you, by hand                   | `0` sends "something is waiting" without the line's text (default: the text) |
 | `auto_update`   | you, by hand                   | `0` turns off automatic updates (default on)             |
 
 ## 10. On stream
@@ -729,6 +763,18 @@ sources) as a source of its own, with or without **Always on top**.
   stream tool's follow, raid or sub alert at it (Streamer.bot, SAMMI and most others can fetch a
   URL); change `action` to `wave`, or `text` to your own words. **Copy alert URL** copies it
   again. Unchecking it turns the endpoint off.
+- **Twitch chat**: the kitten reads your channel's chat and reacts on screen. `!pet` makes it
+  purr, `!cheer` cheers "Go NAME!", and the first time someone chats each day it waves
+  "Hi NAME!" (common chat bots never get a wave). It waves at most every 20 seconds and pets or
+  cheers at most every 8, so a raid doesn't keep it busy. It joins as an anonymous guest: no
+  account, no token, and it can never post. Give it the channel first:
+
+  ```
+  kitten-assistant twitch yourchannel      or the channel's twitch.tv link
+  kitten-assistant twitch off              stop
+  ```
+
+  Checking the row without a channel makes the kitten wave with that command.
 
 ## 11. Extras
 
@@ -761,6 +807,42 @@ none of them gets in the way of the status lines: a job's line always comes firs
   format"; Outlook gives one when you publish a calendar) or an .ics file. Checking **Meeting
   heads-up** without a calendar makes the kitten wave with that command; unchecking it stops
   the heads-up like `calendar off`.
+- **On air sign**: while OBS streams or records, the kitten puts on a headset and the LED sign
+  shows a red ON AIR. The kitten asks OBS through its WebSocket server (OBS 28 or later, Tools >
+  WebSocket Server Settings), on this PC only: one connection that listens for OBS starting and
+  stopping its outputs and asks again every 5 seconds. It reads the port and any password from
+  OBS's own settings (`%APPDATA%\obs-studio\plugin_config\obs-websocket\config.json`);
+  `obs_port=` and `obs_password=` in the ini win over them. With OBS closed it tries again
+  every 10 seconds and the sign stays dark.
+- **Phone ping when away**: a question or a problem that has been the line for 5 minutes
+  (`ping_after=N`) while nobody touched the PC for 5 minutes goes to your phone, once per line.
+  Tell the kitten where to send first:
+
+  ```
+  kitten-assistant ping https://ntfy.sh/some-long-random-topic      an ntfy topic
+  kitten-assistant ping https://discord.com/api/webhooks/...        or a Discord webhook
+  kitten-assistant ping test                                        send a test now
+  kitten-assistant ping off                                         stop
+  ```
+
+  [ntfy](https://ntfy.sh) is free and needs no account: install its app and subscribe to the
+  same topic (pick a long random name, anyone who knows it can read it). Questions go out
+  with high priority. `ping_text=0` sends "something is waiting" instead of the line's text.
+  Checking the row without a URL makes the kitten wave with the command; unchecking it is
+  `ping off`. A failed send goes to the log.
+- **Quiet in games and slideshows**: while Windows says a full-screen game, a full-screen app
+  or a presentation is running, the bubble doesn't hop, no sound plays and break reminders
+  wait until it ends. Lines still change as usual.
+- **Battery heads-up**: on a laptop running on battery at 20% or less, the kitten's screen shows
+  a nearly empty battery and a line asks for the charger. At 10% it asks again with a hop.
+  Plugging in clears it. A PC without a battery never sees it.
+- **Ctrl+Alt+K hides it**: the shortcut hides the kitten and brings it back; it draws nothing
+  while hidden. If another program already uses Ctrl+Alt+K, the kitten says so.
+- **Your own message on the sign**: `kitten-assistant sign "Lakers 98 | Celtics 95"` scrolls
+  each piece (split at ` | `) in its own color, busy or napping, with or without Now playing,
+  until `sign off`. `--for 10m` takes it down on its own; `sign` alone prints what is up. The
+  message lives in `sign.txt` next to the status file, and the local endpoint has `/sign`.
+  ON AIR comes first, then a message, then the song.
 
 ## 12. Snapshots
 

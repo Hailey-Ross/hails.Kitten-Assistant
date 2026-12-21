@@ -270,7 +270,20 @@ pub fn handle(req: &Request, status: &Path) -> (u16, String) {
                 Err(e) => err(500, &e),
             }
         }
-        (_, "/status" | "/say" | "/idle" | "/do") => err(405, "wrong method"),
+        // the LED sign's message: `text` (with `for`), or `off`
+        ("POST" | "GET", "/sign") => {
+            let text = f("text");
+            let for_secs = match f("for").map(|v| sessions::parse_duration(v).ok_or("bad for")).transpose() {
+                Ok(v) => v,
+                Err(e) => return err(400, e),
+            };
+            let text = text.filter(|t| !t.eq_ignore_ascii_case("off"));
+            match crate::write_sign(status, text, for_secs) {
+                Ok(()) => ok(),
+                Err(e) => err(500, &e),
+            }
+        }
+        (_, "/status" | "/say" | "/idle" | "/do" | "/sign") => err(405, "wrong method"),
         _ => err(404, "no such path"),
     }
 }

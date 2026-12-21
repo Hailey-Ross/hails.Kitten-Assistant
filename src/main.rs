@@ -14,9 +14,12 @@ mod canvas;
 mod history;
 mod listen;
 mod menu;
+mod obs;
+mod ping;
 mod scene;
 mod sessions;
 mod stream;
+mod twitch;
 mod update;
 mod viz;
 mod watch;
@@ -35,12 +38,18 @@ kitten-assistant status --json        the same as JSON: every busy line with its
 kitten-assistant sessions             one busy line per row: session, mood, seconds, text (tab separated)
 kitten-assistant sessions clear       every program's line goes away (the kitten naps)
 kitten-assistant do ACTION [TEXT]     the running kitten acts now: sip, refill, stretch, yawn, look (while it works),
-                                      wave [TEXT], cheer [TEXT] (any time; TEXT in the bubble)
+                                      wave [TEXT], pet, cheer [TEXT] (any time; TEXT in the bubble)
+kitten-assistant sign TEXT            the LED sign scrolls TEXT (pieces split at \" | \"; --for TIME; sign off clears it)
+kitten-assistant ping URL             a question or a problem that waits while you're away goes to your phone
+                                      (an ntfy topic or a Discord webhook URL; ping test, ping off)
+kitten-assistant twitch CHANNEL       read a Twitch channel's chat as a guest: !pet, !cheer, a wave for
+                                      each new chatter (twitch off stops it)
 kitten-assistant wrap -- PROGRAM ARGS run PROGRAM with a line up (--line TEXT, default \"Running: PROGRAM ARGS\"),
                                       then idle on success or a Failed line; exits with PROGRAM's exit code
 kitten-assistant wrap --pid N         the same for a process that is already running
 kitten-assistant watch --log FILE     keep a line current from a job's log (progress from \"3/10\" or \"45%\")
 kitten-assistant timer TIME [TEXT]    a countdown in the bubble and a cheer at the end (timer stop ends it)
+kitten-assistant timer focus [W] [B] [N]  focus rounds: W of work (25m), B of break (5m), N rounds (4)
 kitten-assistant history              what ran today and for how long (history on|off; --days N, --json)
 kitten-assistant calendar URL|FILE    count down to each meeting in that .ics calendar (calendar off stops;
                                       calendar alone shows the next meeting)
@@ -89,7 +98,9 @@ snapshot options:
   --coat NAME      the color (as in right-click > Color, e.g. \"Gray tabby\"; default: Orange tabby)
   --seed N         where the patches sit on patched coats (default 1)
   --nap stats      the PC stats screen; --nap music adds the LED sign with a made-up song
-  --menu PAGE      render the right-click menu: main, monitor, color, size, stream or extras
+  --sign TEXT      the LED sign with that message; --onair the headset and ON AIR
+  --battery N      the low battery screen at N percent
+  --menu PAGE      render the right-click menu: main, board, monitor, color, size, stream or extras
   --hover N        with --menu, highlight row N (or coat N on the color page), 0 for the first";
 
 #[derive(Default)]
@@ -147,6 +158,11 @@ struct Opts {
     days: Option<u32>,
     /// snapshot: the napping screen's look (stats, music)
     nap: Option<String>,
+    /// snapshot: the LED sign with this message; OBS is live (headset, ON AIR)
+    sign: Option<String>,
+    onair: bool,
+    /// snapshot: the low battery screen at this percent
+    battery: Option<u8>,
 }
 
 fn parse() -> Result<Opts, String> {
@@ -200,6 +216,9 @@ fn parse() -> Result<Opts, String> {
             "--listen" => o.listen = Some(val()?),
             "--days" => o.days = Some(val()?.parse().map_err(|_| "bad --days")?),
             "--nap" => o.nap = Some(val()?),
+            "--sign" => o.sign = Some(val()?),
+            "--onair" => o.onair = true,
+            "--battery" => o.battery = Some(val()?.parse().map_err(|_| "bad --battery (a percent)")?),
             "--" => {
                 o.rest = it.by_ref().collect();
                 break;
@@ -246,6 +265,95 @@ fn status_path(o: &Opts) -> PathBuf {
 /// A status file's whole content (its text, then any `key=value` lines; see `sessions::split`); empty when missing.
 fn read_status(p: &Path) -> String {
     std::fs::read_to_string(p).unwrap_or_default()
+}
+
+/// `kitten-assistant sign`: the LED sign's message, in `sign.txt` next to the status file (the text, then
+/// `until=` Unix seconds when it has an end).
+fn sign_path(status: &Path) -> PathBuf {
+    status.parent().map_or_else(|| PathBuf::from("sign.txt"), |d| d.join("sign.txt"))
+}
+
+/// Put a message on the sign (None takes it off), for `for_secs` or until it is taken off.
+pub fn write_sign(status: &Path, text: Option<&str>, for_secs: Option<f64>) -> Result<(), String> {
+    let p = sign_path(status);
+    match text.map(str::trim).filter(|t| !t.is_empty()) {
+        None => match std::fs::remove_file(&p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("sign: {e}")),
+            _ => Ok(()),
+        },
+        Some(t) => {
+            let mut s: String = t.lines().next().unwrap_or_default().chars().take(300).collect();
+            if let Some(f) = for_secs {
+                s += &format!("\nuntil={:.0}", sessions::now() + f);
+            }
+            std::fs::write(&p, s).map_err(|e| format!("sign: {e}"))
+        }
+    }
+}
+
+/// The sign's message now, or None (none, or it ran out).
+fn read_sign(status: &Path, now: f64) -> Option<String> {
+    let s = std::fs::read_to_string(sign_path(status)).ok()?;
+    let mut lines = s.lines();
+    let text = lines.next()?.trim_start_matches('\u{feff}').trim().to_string();
+    if lines.filter_map(|l| l.strip_prefix("until=")).any(|u| u.trim().parse::<f64>().is_ok_and(|u| now >= u)) {
+        return None;
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+/// Right-click > Extras > Quiet in games and slideshows is on, and Windows says a full-screen game, a full-screen
+/// app or a presentation is running: no hopping bubble, no sounds, no break reminders.
+fn quiet_now() -> bool {
+    use windows_sys::Win32::UI::Shell::*;
+    if win::setting("quiet").as_deref() != Some("1") {
+        return false;
+    }
+    let mut state = 0;
+    let hr = unsafe { SHQueryUserNotificationState(&mut state) };
+    hr == 0 && matches!(state, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE | QUNS_APP)
+}
+
+/// On battery at 20% or less (None plugged in, on a PC without a battery, or above 20%).
+fn battery_low() -> Option<u8> {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    if unsafe { GetSystemPowerStatus(&mut s) } == 0 {
+        return None;
+    }
+    // AC 0 = on battery; flag 128 = no battery; percent 255 = unknown
+    (s.ACLineStatus == 0 && s.BatteryFlag & 128 == 0 && s.BatteryLifePercent <= 20).then_some(s.BatteryLifePercent)
+}
+
+/// A focus session (`timer focus`): when it started, minutes of work and of break, how many rounds.
+#[derive(Debug, PartialEq)]
+struct Focus {
+    start: f64,
+    work: f64,
+    brk: f64,
+    rounds: u32,
+}
+
+impl Focus {
+    fn parse(v: &str) -> Option<Focus> {
+        let p: Vec<f64> = v.split(',').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
+        match p[..] {
+            [start, work, brk, rounds] if work > 0.0 && brk >= 0.0 && rounds >= 1.0 => Some(Focus { start, work, brk, rounds: rounds as u32 }),
+            _ => None,
+        }
+    }
+
+    /// Now: (round from 1, work or break, when this part ends), or None once the last round's work is done.
+    fn phase(&self, now: f64) -> Option<(u32, bool, f64)> {
+        let e = (now - self.start).max(0.0);
+        let cycle = self.work + self.brk;
+        let i = (e / cycle).floor();
+        if i >= self.rounds as f64 || (i == self.rounds as f64 - 1.0 && e - i * cycle >= self.work) {
+            return None;
+        }
+        let at = self.start + i * cycle;
+        Some(if e - i * cycle < self.work { (i as u32 + 1, true, at + self.work) } else { (i as u32 + 1, false, at + cycle) })
+    }
 }
 
 /// The busy lines, the shown one first.
@@ -361,7 +469,7 @@ fn status_json(lines: &[sessions::Line], now: f64) -> String {
 }
 
 /// `do`: the actions a running kitten takes from another program, and their numbers in the message.
-const ACTIONS: [&str; 7] = ["sip", "refill", "stretch", "yawn", "look", "wave", "cheer"];
+const ACTIONS: [&str; 8] = ["sip", "refill", "stretch", "yawn", "look", "wave", "pet", "cheer"];
 
 /// `wrap`: the line it leaves when the program failed with `code` (None: stopped with Ctrl+C or killed).
 fn wrap_failed(line: &str, code: Option<i32>) -> String {
@@ -400,7 +508,7 @@ fn main() {
     std::panic::set_hook(Box::new(|info| log(&format!("panic: {info}"))));
     // commands other programs hook into never show a message box (it would block a script until someone clicks):
     // they print the error and exit with 1
-    let hook = std::env::args().skip(1).take_while(|a| a != "--").any(|a| matches!(a.as_str(), "do" | "wrap" | "sessions" | "watch" | "timer" | "history" | "--json"));
+    let hook = std::env::args().skip(1).take_while(|a| a != "--").any(|a| matches!(a.as_str(), "do" | "wrap" | "sessions" | "watch" | "timer" | "history" | "sign" | "ping" | "twitch" | "--json"));
     let o = match parse() {
         Ok(o) => o,
         Err(e) if hook => {
@@ -519,7 +627,27 @@ fn main() {
             let arg = o.arg.clone().unwrap_or_default();
             let (first, text) = arg.split_once(' ').map_or((arg.as_str(), ""), |(a, b)| (a, b.trim()));
             if first.eq_ignore_ascii_case("stop") {
+                if win::setting("focus").is_some_and(|v| !v.is_empty()) {
+                    win::save_setting("focus", "");
+                    let _ = sessions::idle(&status, "focus");
+                }
                 sessions::idle(&status, &name)
+            } else if first.eq_ignore_ascii_case("focus") {
+                // `timer focus [WORK] [BREAK] [ROUNDS]`: 25m, 5m and 4 unless given
+                let mut it = text.split_whitespace();
+                let work = it.next().map_or(Some(1500.0), sessions::parse_duration);
+                let brk = it.next().map_or(Some(300.0), sessions::parse_duration);
+                let rounds = it.next().map_or(Some(4), |r| r.parse::<u32>().ok().filter(|r| (1..=20).contains(r)));
+                match (work, brk, rounds) {
+                    (Some(w), Some(b), Some(r)) if w >= 60.0 => {
+                        win::save_setting("focus", &format!("{:.0},{w:.0},{b:.0},{r}", sessions::now()));
+                        win::wake(&status);
+                        let span = |secs: f64| if secs % 60.0 == 0.0 { format!("{:.0} min", secs / 60.0) } else { format!("{secs:.0} s") };
+                        win::print(&format!("focus: {r} rounds of {} with {} breaks (timer stop ends it)", span(w), span(b)));
+                        Ok(())
+                    }
+                    _ => Err("timer focus: try timer focus 25m 5m 4 (work, break, rounds)".to_string()),
+                }
             } else {
                 match sessions::parse_duration(first) {
                     None => Err("timer: give a time first, e.g. kitten-assistant timer 25m Focus".to_string()),
@@ -566,6 +694,76 @@ fn main() {
                     }
                 },
             },
+        },
+        // the LED sign's own message: `sign TEXT [--for TIME]`, `sign off`, `sign` alone shows it
+        "sign" => match o.arg.as_deref() {
+            Some("off") => write_sign(&status, None, None).map(|()| {
+                win::print("the sign is clear");
+            }),
+            Some(text) => write_sign(&status, Some(text), o.for_secs).map(|()| {
+                win::print("on the sign (the running kitten shows it within 2 seconds)");
+            }),
+            None => {
+                win::print(&read_sign(&status, sessions::now()).unwrap_or_else(|| "the sign is clear".into()));
+                Ok(())
+            }
+        },
+        // phone ping when away: `ping URL` (an ntfy topic or a Discord webhook), `ping test`, `ping off`, `ping` alone
+        "ping" => match o.arg.as_deref() {
+            Some("off") => {
+                win::save_setting("ping", "");
+                win::print("phone ping is off");
+                Ok(())
+            }
+            Some("test") => match win::setting("ping").filter(|u| ping::valid(u)) {
+                None => Err("no phone yet: kitten-assistant ping URL (an ntfy topic or a Discord webhook)".to_string()),
+                Some(url) => match ping::send(&url, "Kitten Assistant", "Test: the kitten can reach your phone", false).join() {
+                    Ok(Ok(())) => {
+                        win::print("sent: check your phone");
+                        Ok(())
+                    }
+                    Ok(Err(e)) => Err(format!("ping test: {e}")),
+                    Err(_) => Err("ping test failed".to_string()),
+                },
+            },
+            Some(url) if ping::valid(url) => {
+                win::save_setting("ping", url);
+                win::print("phone ping is on: a question or a problem that waits while you're away is sent there (try kitten-assistant ping test)");
+                Ok(())
+            }
+            Some(other) => Err(format!("ping: `{other}` is not an https URL (an ntfy topic or a Discord webhook)")),
+            None => {
+                let on = win::setting("ping").filter(|u| ping::valid(u)).is_some();
+                win::print(if on { "phone ping is on" } else { "phone ping is off" });
+                Ok(())
+            }
+        },
+        // Twitch chat: `twitch CHANNEL`, `twitch off`, `twitch` alone
+        "twitch" => match o.arg.as_deref() {
+            Some("off") => {
+                win::save_setting("twitch", "");
+                win::print("Twitch chat is off");
+                Ok(())
+            }
+            Some(name) => match twitch::channel(name) {
+                Some(c) => {
+                    win::save_setting("twitch", &c);
+                    win::print(&format!("the kitten reads #{c}'s chat: !pet, !cheer, and a wave for each new chatter (twitch off stops it)"));
+                    Ok(())
+                }
+                None => Err(format!("twitch: `{name}` is not a channel name")),
+            },
+            None => {
+                match win::setting("twitch").filter(|c| !c.is_empty()) {
+                    Some(c) => {
+                        win::print(&format!("the kitten reads #{c}'s chat"));
+                    }
+                    None => {
+                        win::print("Twitch chat is off");
+                    }
+                }
+                Ok(())
+            }
         },
         "history" => match o.arg.as_deref() {
             Some(v @ ("on" | "off")) => {
@@ -676,14 +874,30 @@ fn menu_snapshot(o: &Opts, page: &str, out: &str, sc: f32) -> Result<(), String>
         stretch: true,
         water: false,
         meetings: false,
+        on_air: true,
+        ping: false,
+        twitch: true,
+        quiet: true,
+        hotkey: true,
+        battery: true,
+        lines: [
+            ("save-editor", "Question: keep the old save format?", scene::Mood::Question, "4 min", true),
+            ("web-app", "Testing: end-to-end, run 3 of 5", scene::Mood::Testing, "12 min", false),
+            ("docs", "Building: release", scene::Mood::Building, "1 min", false),
+            ("", "Waiting: CI on main", scene::Mood::Waiting, "25 min", true),
+        ]
+        .into_iter()
+        .map(|(n, t, m, a, l)| menu::BoardLine { name: n.into(), text: t.into(), mood: m, age: a.into(), link: l })
+        .collect(),
     };
     let mut m = menu::Menu::new(info, sc).ok_or("menu")?;
     let opens = match page {
-        "monitor" => Some(1),
-        "color" => Some(2),
-        "size" => Some(3),
-        "stream" => Some(6),
-        "extras" => Some(7),
+        "board" => Some(0),
+        "monitor" => Some(2),
+        "color" => Some(3),
+        "size" => Some(4),
+        "stream" => Some(7),
+        "extras" => Some(8),
         _ => None,
     };
     if let Some(row) = opens {
@@ -736,6 +950,7 @@ fn snapshot(o: &Opts) -> Result<(), String> {
     // the DJ ticker comes with the music, busy or napping
     if o.nap.as_deref() == Some("music") {
         s.ticker = Some(scene::Ticker {
+            kind: scene::SignKind::Music,
             title: "Clair de Lune".into(),
             artist: "Claude Debussy".into(),
             album: "Suite bergamasque".into(),
@@ -746,6 +961,15 @@ fn snapshot(o: &Opts) -> Result<(), String> {
             levels: None,
         });
     }
+    // --sign TEXT: the LED sign with that message; --onair: OBS is live (headset, ON AIR)
+    if let Some(text) = o.sign.as_deref() {
+        s.ticker = Some(scene::Ticker::message(text, 0.0));
+    }
+    if o.onair {
+        s.on_air = true;
+        s.ticker = Some(scene::Ticker::on_air());
+    }
+    s.battery = o.battery;
     // no surprise sips in snapshots; --sip puts one in its drinking moment
     // --sip draws a real sip (never an empty-mug refill) in its drinking moment
     s.brain.next_event = f64::MAX;
@@ -784,16 +1008,18 @@ fn snapshot(o: &Opts) -> Result<(), String> {
         s.countdown_end = Some(t_end + f);
     }
     // --event cheer@P / wave@P (with --text): that moment of `do cheer` / `do wave` (not in the usage text)
-    if let Some((name @ ("cheer" | "wave"), p)) = o.event.as_deref().and_then(|e| e.split_once('@')) {
+    if let Some((name @ ("cheer" | "wave" | "pet"), p)) = o.event.as_deref().and_then(|e| e.split_once('@')) {
         let p: f64 = p.parse().map_err(|_| "bad --event")?;
-        if name == "cheer" {
+        if name == "pet" {
+            s.pet(t_end - p * scene::PET_SECS);
+        } else if name == "cheer" {
             s.cheer_now(t_end - p * 3.0, o.text.as_deref());
         } else {
             s.wave(t_end - p * 3.5, o.text.as_deref());
         }
     }
     // --event NAME@P: that moment of a rare event (stretch, yawn, look; not in the usage text)
-    if let Some((name, p)) = o.event.as_deref().and_then(|e| e.split_once('@')).filter(|(n, _)| !matches!(*n, "cheer" | "wave")) {
+    if let Some((name, p)) = o.event.as_deref().and_then(|e| e.split_once('@')).filter(|(n, _)| !matches!(*n, "cheer" | "wave" | "pet")) {
         let e = match name {
             "stretch" => brain::Event::Stretch,
             "yawn" => brain::Event::Yawn,
@@ -1379,6 +1605,18 @@ mod win {
         reminded: [f64; 2],
         meeting: Option<f64>,
         calendar: String,
+        /// lines already sent to the phone (session and text), so each one is sent once
+        pinged: std::collections::HashSet<String>,
+        /// stroking the head: the pointer's last x, which way it last went, how often it turned, since when
+        stroke: (f32, i8, u32, f64),
+        /// when chat last made the kitten wave, and when it last petted or cheered
+        chat_at: (f64, f64),
+        /// hidden with Ctrl+Alt+K: no frames until it comes back
+        hidden: bool,
+        /// the battery heads-up already given at this percent step (20, then 10; 0 none)
+        battery_said: u8,
+        /// the focus session's phase the line shows (round and work or break)
+        focus_phase: Option<(u32, bool)>,
     }
 
     /// The reminders: their setting, how often by default (minutes), the line and what the kitten does.
@@ -1483,7 +1721,7 @@ mod win {
 
         /// Nobody can see the kitten: the displays are off or the PC is locked, and no browser source is watching.
         fn unseen(&self) -> bool {
-            (self.screen_off || self.locked) && !stream::wanted()
+            self.hidden || ((self.screen_off || self.locked) && !stream::wanted())
         }
 
         /// The frame rate: smooth enough while typing or while the LED sign plays, lighter while napping, and no
@@ -1514,7 +1752,8 @@ mod win {
                 let n = l.meta.steps.len();
                 (l.meta.steps.clone(), l.meta.step.unwrap_or(1).clamp(1, n) - 1)
             });
-            self.scene.attention = top.is_some_and(|l| l.meta.attention) && key.as_ref().is_some_and(|k| !self.acked.contains(k));
+            let quiet = quiet_now();
+            self.scene.attention = !quiet && top.is_some_and(|l| l.meta.attention) && key.as_ref().is_some_and(|k| !self.acked.contains(k));
             self.open = top.and_then(|l| l.meta.open.clone());
             self.scene.clickable = self.scene.attention || self.open.is_some();
             self.scene.countdown_end = top.filter(|l| l.meta.countdown).and_then(|l| l.meta.until).map(|u| t + (u - now));
@@ -1554,9 +1793,10 @@ mod win {
             } else {
                 self.history = Default::default();
             }
-            // a sound when a problem or a question becomes the shown line (right-click > Sounds)
+            self.ping(lines);
+            // a sound when a problem or a question becomes the shown line (right-click > Sounds); never on air
             if key != self.sounded {
-                if let Some(l) = top.filter(|_| setting("sound").as_deref() == Some("1")) {
+                if let Some(l) = top.filter(|_| setting("sound").as_deref() == Some("1") && !self.scene.on_air && !quiet) {
                     match l.mood() {
                         scene::Mood::Problem => unsafe { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONEXCLAMATION) },
                         scene::Mood::Question => unsafe { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK) },
@@ -1580,8 +1820,115 @@ mod win {
             let track = music.then(media::now).flatten();
             // the analyzer listens to the playing app alone, and only while the kitten can be seen
             viz::follow(track.as_ref().filter(|_| !self.unseen()).map_or("", |k| k.app.as_str()));
-            // the DJ ticker under the desk shows it busy or napping
-            self.scene.ticker = track.as_ref().map(|k| scene::Ticker {
+            // the LED sign: ON AIR while OBS streams or records, else a program's message, else the song
+            let on_air = setting("on_air").as_deref() == Some("1") && !self.unseen() && obs::live();
+            self.scene.on_air = on_air;
+            let message = read_sign(&self.status, now);
+            let old = self.scene.ticker.as_ref().map(|o| (o.kind, o.title.clone(), o.since));
+            if on_air {
+                self.scene.ticker = Some(scene::Ticker::on_air());
+            } else if let Some(m) = message {
+                // the scroll starts over at the first piece when the message changes
+                let since = old.filter(|(k, title, _)| *k == scene::SignKind::Message && *title == m).map_or(t, |o| o.2);
+                self.scene.ticker = Some(scene::Ticker::message(&m, since));
+            } else {
+                self.scene.ticker = self.song_sign(track.as_ref(), t);
+            }
+            self.scene.nap_view = match (track, stats) {
+                (Some(k), _) => Some(scene::NapView::Music { title: k.title, artist: k.artist }),
+                (None, true) => Some(scene::NapView::Stats { cpu: self.stats.cpu, ram: self.stats.ram }),
+                _ => None,
+            };
+            self.reminders_and_meetings(t, now);
+            self.chat(t);
+            self.battery(t);
+            self.focus(t, now);
+        }
+
+        /// Right-click > Extras > Battery heads-up: on battery at 20% or less, the screen shows a low battery and a line
+        /// asks for the charger (again at 10%); plugged in, the line goes.
+        fn battery(&mut self, t: f64) {
+            let low = (setting("battery").as_deref() == Some("1")).then(battery_low).flatten();
+            self.scene.battery = low;
+            let step = match low {
+                Some(p) if p <= 10 => 10,
+                Some(_) => 20,
+                None => 0,
+            };
+            if step == self.battery_said {
+                return;
+            }
+            if step == 0 {
+                let _ = sessions::idle(&self.status, "battery");
+            } else if self.battery_said == 0 || step < self.battery_said {
+                let text = format!("Waiting: the charger, battery at {}%", low.unwrap_or(0));
+                let opts = LineOpts { attention: step == 10, ..Default::default() };
+                if say_line(&self.status, Some("battery"), &text, &opts).is_ok() {
+                    self.scene.brain.force(brain::Event::Yawn, t);
+                }
+            }
+            self.battery_said = step;
+        }
+
+        /// `timer focus`: work and break rounds, from `focus=start,work,break,rounds` in the ini. The kitten keeps
+        /// the line current: "Focus 2 of 4" with the time left, then a break that asks you to stretch and drink, and
+        /// a cheer at the end.
+        fn focus(&mut self, t: f64, now: f64) {
+            let Some(f) = setting("focus").and_then(|v| Focus::parse(&v)) else {
+                if self.focus_phase.take().is_some() {
+                    let _ = sessions::idle(&self.status, "focus");
+                }
+                return;
+            };
+            let Some((round, work, end)) = f.phase(now) else {
+                // the last round is done
+                write_setting("focus", None);
+                self.focus_phase = None;
+                let _ = sessions::idle(&self.status, "focus");
+                self.scene.cheer_now(t, Some(&format!("Focus done: {} rounds!", f.rounds)));
+                return;
+            };
+            if self.focus_phase == Some((round, work)) {
+                return;
+            }
+            self.focus_phase = Some((round, work));
+            let opts = LineOpts { for_secs: Some(end - now), countdown: true, mood: Some(if work { scene::Mood::Busy } else { scene::Mood::Waiting }), ..Default::default() };
+            let text = if work { format!("Focus {round} of {}", f.rounds) } else { "Break: stand up, stretch, drink some water".to_string() };
+            let _ = say_line(&self.status, Some("focus"), &text, &opts);
+            if !work {
+                self.scene.brain.force(brain::Event::Stretch, t);
+            }
+        }
+
+        /// Right-click > Streaming > Twitch chat: what chat asked since the last poll. A wave at most every 20
+        /// seconds and a pet or a cheer at most every 8, so a raid doesn't keep the kitten busy.
+        fn chat(&mut self, t: f64) {
+            if !setting("twitch").is_some_and(|c| !c.is_empty()) {
+                return;
+            }
+            for c in twitch::take() {
+                match c {
+                    twitch::Chat::Hello(name) if t - self.chat_at.0 >= 20.0 => {
+                        self.chat_at.0 = t;
+                        self.scene.wave(t, Some(&format!("Hi {name}!")));
+                    }
+                    twitch::Chat::Pet(_) if t - self.chat_at.1 >= 8.0 => {
+                        self.chat_at.1 = t;
+                        self.scene.pet(t);
+                    }
+                    twitch::Chat::Cheer(name) if t - self.chat_at.1 >= 8.0 => {
+                        self.chat_at.1 = t;
+                        self.scene.cheer_now(t, Some(&format!("Go {name}!")));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        /// The song on the sign, busy or napping (right-click > Extras > Now playing).
+        fn song_sign(&self, track: Option<&media::Track>, t: f64) -> Option<scene::Ticker> {
+            track.map(|k| scene::Ticker {
+                kind: scene::SignKind::Music,
                 title: k.title.clone(),
                 artist: k.artist.clone(),
                 album: k.album.clone(),
@@ -1589,16 +1936,22 @@ mod win {
                 len: k.len,
                 at: t,
                 // the scroll starts over at the title when the song changes
-                since: self.scene.ticker.as_ref().filter(|o| o.title == k.title && o.artist == k.artist).map_or(t, |o| o.since),
+                since: self
+                    .scene
+                    .ticker
+                    .as_ref()
+                    .filter(|o| o.kind == scene::SignKind::Music && o.title == k.title && o.artist == k.artist)
+                    .map_or(t, |o| o.since),
                 levels: Some(viz::levels()),
-            });
-            self.scene.nap_view = match (track, stats) {
-                (Some(k), _) => Some(scene::NapView::Music { title: k.title, artist: k.artist }),
-                (None, true) => Some(scene::NapView::Stats { cpu: self.stats.cpu, ram: self.stats.ram }),
-                _ => None,
-            };
+            })
+        }
+
+        /// The break reminders and the meeting countdown, on every poll.
+        fn reminders_and_meetings(&mut self, t: f64, now: f64) {
             // break reminders count time at the PC: five minutes away and the count starts over
-            let away = idle_secs() > 300.0;
+            // a focus session has its own breaks: the reminders wait like time away
+            let away = idle_secs() > 300.0 || setting("focus").and_then(|v| Focus::parse(&v)).is_some();
+            let quiet = quiet_now();
             for (i, (key, _, text, event)) in REMINDERS.iter().enumerate() {
                 let Some(min) = reminder_minutes(key) else {
                     self.reminded[i] = now;
@@ -1606,6 +1959,8 @@ mod win {
                 };
                 if away {
                     self.reminded[i] = now;
+                } else if quiet {
+                    // a game or a slideshow: the reminder waits for it to end
                 } else if now - self.reminded[i] >= min as f64 * 60.0 {
                     self.reminded[i] = now;
                     let opts = LineOpts { for_secs: Some(300.0), mood: Some(scene::Mood::Waiting), attention: true, ..Default::default() };
@@ -1633,6 +1988,62 @@ mod win {
                         }
                     }
                 }
+            }
+        }
+
+        /// Phone ping when away (right-click > Extras): a question or a problem that has been up `ping_after` minutes
+        /// (default 5) while nobody touched the PC for 5 minutes goes to the phone, once per line.
+        fn ping(&mut self, lines: &[sessions::Line]) {
+            let Some(url) = setting("ping").filter(|u| ping::valid(u)) else {
+                self.pinged.clear();
+                return;
+            };
+            let live: std::collections::HashSet<String> = lines.iter().map(|l| format!("{}\n{}", l.name, l.text)).collect();
+            self.pinged.retain(|k| live.contains(k));
+            if idle_secs() < 300.0 {
+                return;
+            }
+            let after = setting("ping_after").and_then(|v| v.parse::<f64>().ok()).filter(|m| *m >= 0.0).unwrap_or(5.0) * 60.0;
+            let with_text = setting("ping_text").as_deref() != Some("0");
+            for l in lines {
+                let mood = l.mood();
+                if !matches!(mood, scene::Mood::Question | scene::Mood::Problem) || l.age < after {
+                    continue;
+                }
+                if !self.pinged.insert(format!("{}\n{}", l.name, l.text)) {
+                    continue;
+                }
+                let question = mood == scene::Mood::Question;
+                let body = match (with_text, l.name.is_empty()) {
+                    (true, true) => l.text.clone(),
+                    (true, false) => format!("[{}] {}", l.name, l.text),
+                    (false, _) => if question { "Something is waiting for your answer".into() } else { "Something failed and needs a look".into() },
+                };
+                let _ = ping::send(&url, "Kitten Assistant", &body, question);
+            }
+        }
+
+        /// The pointer moved over the kitten (design pixels): stroking back and forth over its head pets it.
+        fn stroke(&mut self, x: f32, y: f32, t: f64) {
+            if !self.scene.head_hit(x, y) {
+                self.stroke = (x, 0, 0, 0.0);
+                return;
+            }
+            let (lx, dir, turns, since) = self.stroke;
+            if since == 0.0 || t - since > 1.5 {
+                self.stroke = (x, 0, 0, t);
+                return;
+            }
+            let dx = x - lx;
+            if dx.abs() < 4.0 {
+                return;
+            }
+            let d = if dx > 0.0 { 1 } else { -1 };
+            let turns = if dir != 0 && d != dir { turns + 1 } else { turns };
+            self.stroke = (x, d, turns, since);
+            if turns >= 2 {
+                self.scene.pet(t);
+                self.stroke = (x, d, 0, t);
             }
         }
 
@@ -1772,6 +2183,21 @@ mod win {
     }
 
     /// `kitten-assistant.ini` next to the exe: `key=value` lines.
+    const HOTKEY_ID: i32 = 0x4B41;
+
+    /// Ctrl+Alt+K on or off for the kitten's window. Another program holding it: the kitten says so.
+    unsafe fn hotkey(hwnd: HWND, on: bool) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT};
+        UnregisterHotKey(hwnd, HOTKEY_ID);
+        if on && RegisterHotKey(hwnd, HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x4B) == 0 {
+            log("Ctrl+Alt+K is taken by another program");
+            with_app(|a| {
+                let t = a.t();
+                a.scene.wave(t, Some("Another program already uses Ctrl+Alt+K"));
+            });
+        }
+    }
+
     fn settings_path() -> Option<PathBuf> {
         std::env::current_exe().ok()?.parent().map(|d| d.join("kitten-assistant.ini"))
     }
@@ -1910,9 +2336,28 @@ mod win {
     const MOUSE_LEFT: u32 = 0x02A3;
     static MENU_CLASS_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-    unsafe fn show_menu(hwnd: HWND) {
+    thread_local! {
+        /// what each session board row opens (its line's --open), in the board's order
+        static BOARD_OPEN: RefCell<Vec<Option<String>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// A line's age for the session board: "just now", "12 min", "1 h 5 min".
+    fn age_label(secs: f64) -> String {
+        let m = (secs / 60.0) as u64;
+        match m {
+            0 => "just now".into(),
+            1..=59 => format!("{m} min"),
+            _ => format!("{} h {} min", m / 60, m % 60),
+        }
+    }
+
+    /// The right-click menu, or (oard) the session board straight away (a double-click on the kitten).
+    unsafe fn show_menu(hwnd: HWND, board: bool) {
         // a second right-click while one is open starts a fresh one
         close_menu_now();
+        let status = APP.with(|a| a.try_borrow().ok().and_then(|g| g.as_ref().map(|app| app.status.clone())));
+        let lines = status.as_deref().map(busy_lines).unwrap_or_default();
+        BOARD_OPEN.with(|b| *b.borrow_mut() = lines.iter().map(|l| l.meta.open.clone()).collect());
         let list = monitors();
         let home = HOME.with(|h| h.borrow().clone());
         let current = list.iter().position(|d| d.device == home).or_else(|| list.iter().position(|d| d.primary));
@@ -1936,9 +2381,22 @@ mod win {
             stretch: reminder_minutes(REMINDERS[0].0).is_some(),
             water: reminder_minutes(REMINDERS[1].0).is_some(),
             meetings: setting("calendar").is_some_and(|v| !v.is_empty()),
+            on_air: setting("on_air").as_deref() == Some("1"),
+            ping: setting("ping").is_some_and(|v| !v.is_empty()),
+            twitch: setting("twitch").is_some_and(|v| !v.is_empty()),
+            quiet: setting("quiet").as_deref() == Some("1"),
+            hotkey: setting("hotkey").as_deref() == Some("1"),
+            battery: setting("battery").as_deref() == Some("1"),
+            lines: lines
+                .iter()
+                .map(|l| menu::BoardLine { name: l.name.clone(), text: l.text.clone(), mood: l.mood(), age: age_label(l.age), link: l.meta.open.is_some() })
+                .collect(),
         };
         let sc = dpi_scale();
-        let Some(m) = menu::Menu::new(info, sc) else { return };
+        let Some(mut m) = menu::Menu::new(info, sc) else { return };
+        if board {
+            m.open_board();
+        }
         let (dw, dh) = menu::window_size();
         let (w, h) = ((dw * sc).ceil() as i32, (dh * sc).ceil() as i32);
         // the card's corner at the pointer, kept on the pointer's display
@@ -2202,6 +2660,48 @@ mod win {
                 save_setting("window_capture", if on { "1" } else { "0" });
                 apply_capture(hwnd, on);
             }
+            menu::Action::Line(i) => {
+                if let Some(target) = BOARD_OPEN.with(|b| b.borrow().get(i).cloned().flatten()) {
+                    open_target(&target);
+                }
+            }
+            menu::Action::OnAir => {
+                let on = setting("on_air").as_deref() != Some("1");
+                save_setting("on_air", if on { "1" } else { "0" });
+            }
+            menu::Action::Ping => {
+                if setting("ping").is_some_and(|v| !v.is_empty()) {
+                    clear_setting("ping");
+                } else {
+                    with_app(|a| {
+                        let t = a.t();
+                        a.scene.wave(t, Some("Add a phone: kitten-assistant ping URL"));
+                    });
+                }
+            }
+            menu::Action::Twitch => {
+                if setting("twitch").is_some_and(|v| !v.is_empty()) {
+                    clear_setting("twitch");
+                } else {
+                    with_app(|a| {
+                        let t = a.t();
+                        a.scene.wave(t, Some("Add your channel: kitten-assistant twitch NAME"));
+                    });
+                }
+            }
+            menu::Action::Quiet => {
+                let on = setting("quiet").as_deref() != Some("1");
+                save_setting("quiet", if on { "1" } else { "0" });
+            }
+            menu::Action::Battery => {
+                let on = setting("battery").as_deref() != Some("1");
+                save_setting("battery", if on { "1" } else { "0" });
+            }
+            menu::Action::Hotkey => {
+                let on = setting("hotkey").as_deref() != Some("1");
+                save_setting("hotkey", if on { "1" } else { "0" });
+                hotkey(hwnd, on);
+            }
             menu::Action::Quit => {
                 close_menu_now();
                 DestroyWindow(hwnd);
@@ -2286,10 +2786,44 @@ mod win {
                 }
                 0
             }
-            WM_NCLBUTTONDBLCLK => 0,
+            // the pointer over the kitten (screen coordinates): stroking its head pets it
+            WM_NCMOUSEMOVE => {
+                let mut p = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+                ScreenToClient(hwnd, &mut p);
+                with_app(|a| {
+                    let t = a.t();
+                    let (x, y) = (p.x as f32 / a.sc, p.y as f32 / a.sc);
+                    a.stroke(x, y, t);
+                });
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            // a double-click on the kitten: the session board
+            // Ctrl+Alt+K (right-click > Extras): hide the kitten, or bring it back
+            WM_HOTKEY if wp == HOTKEY_ID as WPARAM => {
+                if IsWindowVisible(hwnd) != 0 {
+                    close_menu_now();
+                    ShowWindow(hwnd, SW_HIDE);
+                    with_app(|a| {
+                        a.hidden = true;
+                        a.pace();
+                    });
+                } else {
+                    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    with_app(|a| {
+                        a.hidden = false;
+                        a.pace();
+                        a.frame();
+                    });
+                }
+                0
+            }
+            WM_NCLBUTTONDBLCLK => {
+                show_menu(hwnd, true);
+                0
+            }
             WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
             WM_NCRBUTTONUP => {
-                show_menu(hwnd);
+                show_menu(hwnd, false);
                 0
             }
             // a drag ended: open here next time
@@ -2382,6 +2916,7 @@ mod win {
                             "yawn" => a.scene.brain.force(brain::Event::Yawn, t),
                             "look" => a.scene.brain.force(brain::Event::LookAround, t),
                             "wave" => a.scene.wave(t, text),
+                            "pet" => a.scene.pet(t),
                             _ => a.scene.cheer_now(t, text),
                         }
                     });
@@ -2621,6 +3156,12 @@ mod win {
                 reminded: [sessions::now(); 2],
                 meeting: None,
                 calendar: String::new(),
+                pinged: Default::default(),
+                stroke: (0.0, 0, 0, 0.0),
+                chat_at: (f64::NEG_INFINITY, f64::NEG_INFINITY),
+                hidden: false,
+                battery_said: 0,
+                focus_phase: None,
             };
             if setting("history").as_deref() == Some("1") {
                 history::trim(&history::path(&app.status), sessions::now());
@@ -2642,6 +3183,9 @@ mod win {
             APP.with(|a| *a.borrow_mut() = Some(app));
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             SetTimer(hwnd, POLL, 2000, None);
+            if setting("hotkey").as_deref() == Some("1") {
+                hotkey(hwnd, true);
+            }
             // told when the displays turn off and on and when the PC locks, to stop drawing meanwhile
             {
                 use windows_sys::Win32::System::Power::RegisterPowerSettingNotification;
@@ -2680,6 +3224,18 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_rounds_work_then_break() {
+        let f = Focus::parse("1000,1500,300,2").unwrap();
+        assert_eq!(f.phase(1000.0), Some((1, true, 2500.0)));
+        assert_eq!(f.phase(2600.0), Some((1, false, 2800.0)));
+        assert_eq!(f.phase(2800.0), Some((2, true, 4300.0)));
+        // the last round ends with its work: no break after it
+        assert_eq!(f.phase(4300.0), None);
+        assert_eq!(Focus::parse("1000,0,300,2"), None);
+        assert_eq!(Focus::parse(""), None);
+    }
 
     #[test]
     fn json_strings_escape_what_json_needs() {

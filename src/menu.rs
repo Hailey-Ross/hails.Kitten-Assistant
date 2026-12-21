@@ -28,6 +28,14 @@ pub enum Action {
     Stretch,
     Water,
     Meetings,
+    OnAir,
+    Ping,
+    Twitch,
+    Quiet,
+    Hotkey,
+    Battery,
+    /// the session board's row N: open that line's link
+    Line(usize),
     Quit,
     SizeAuto,
     Size(usize),
@@ -43,6 +51,7 @@ enum Page {
     Size,
     Stream,
     Extras,
+    Board,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -57,6 +66,7 @@ enum Icon {
     Bell,
     Clock,
     List,
+    Board,
     Update,
     Quit,
     None,
@@ -71,6 +81,20 @@ struct Row {
     act: Option<Action>,
     /// a thin divider above this row
     gap: bool,
+    /// the session board: the program's name under the line, a mood dot and its age at the right
+    sub: Option<String>,
+    dot: Option<Rgba>,
+    side: Option<String>,
+}
+
+/// One busy line on the session board.
+pub struct BoardLine {
+    pub name: String,
+    pub text: String,
+    pub mood: scene::Mood,
+    pub age: String,
+    /// a click opens something (--open)
+    pub link: bool,
 }
 
 /// What the menu shows: filled in by the window code when it opens.
@@ -98,6 +122,18 @@ pub struct Info {
     pub stretch: bool,
     pub water: bool,
     pub meetings: bool,
+    pub on_air: bool,
+    pub ping: bool,
+    /// Streaming > Twitch chat: a channel is set
+    pub twitch: bool,
+    /// Extras > Quiet during games and presentations
+    pub quiet: bool,
+    /// Extras > Ctrl+Alt+K hides it
+    pub hotkey: bool,
+    /// Extras > Battery heads-up
+    pub battery: bool,
+    /// every busy line, the shown one first (the session board)
+    pub lines: Vec<BoardLine>,
 }
 
 fn version_text() -> String {
@@ -119,6 +155,10 @@ const INFO_ROW: f32 = 22.0;
 /// Room around the card for its shadow, in design pixels.
 pub const MARGIN: f32 = 22.0;
 const ROW: f32 = 30.0;
+/// a session board row: the line, and its program's name under it
+const ROW_TALL: f32 = 40.0;
+/// lines the board lists before it says how many more there are
+const BOARD_MAX: usize = 8;
 const PAD: f32 = 8.0;
 const HEADER: f32 = 36.0;
 const COLS: usize = 8;
@@ -140,10 +180,11 @@ const DIVIDER: Rgba = Rgba::rgb(236, 222, 206);
 
 /// The window size the menu needs (design pixels): the largest card plus the margin.
 pub fn window_size() -> (f32, f32) {
-    let pages = [Page::Main, Page::Monitor, Page::Color, Page::Size, Page::Stream, Page::Extras];
-    // the main page is the tallest list (12 rows, the version line and two dividers); monitors are few
+    let pages = [Page::Main, Page::Monitor, Page::Color, Page::Size, Page::Stream, Page::Extras, Page::Board];
+    // the main page is the tallest list (14 rows, the version line and two dividers); monitors are few, and the board
+    // stops at BOARD_MAX lines
     let w = pages.iter().map(|&p| card_width(p)).fold(0.0, f32::max);
-    let h = (HEADER + PAD * 2.0 + 12.0 * ROW).max(HEADER + grid_height() + FOOTER + PAD * 2.0);
+    let h = (HEADER + PAD * 2.0 + 14.0 * ROW).max(HEADER + PAD * 2.0 + BOARD_MAX as f32 * ROW_TALL + INFO_ROW).max(HEADER + grid_height() + FOOTER + PAD * 2.0);
     (w + MARGIN * 2.0, h + MARGIN * 2.0)
 }
 
@@ -154,6 +195,7 @@ fn card_width(p: Page) -> f32 {
         Page::Size => 236.0,
         Page::Stream => 236.0,
         Page::Extras => 236.0,
+        Page::Board => 300.0,
         Page::Color => PAD * 2.0 + COLS as f32 * TILE + (COLS - 1) as f32 * TILE_GAP,
     }
 }
@@ -226,6 +268,11 @@ impl Menu {
         })
     }
 
+    /// Opened straight on the session board (a double-click on the kitten), the back button leading to the menu.
+    pub fn open_board(&mut self) {
+        self.page = Page::Board;
+    }
+
     /// The menu finished closing: the window can go.
     pub fn finished(&self, t: f32) -> bool {
         self.closing_at.is_some_and(|c| t - c >= CLOSE_SECS)
@@ -238,10 +285,11 @@ impl Menu {
     }
 
     fn rows(&self, page: Page) -> Vec<Row> {
-        let row = |label: &str, icon: Icon| Row { label: label.into(), icon, check: None, go: None, act: None, gap: false };
+        let row = |label: &str, icon: Icon| Row { label: label.into(), icon, check: None, go: None, act: None, gap: false, sub: None, dot: None, side: None };
         match page {
             Page::Main => vec![
-                Row { act: Some(Action::Corner), ..row("Back to corner", Icon::Corner) },
+                Row { go: Some(Page::Board), ..row(&format!("Running now ({})", self.info.lines.len()), Icon::Board) },
+                Row { act: Some(Action::Corner), gap: true, ..row("Back to corner", Icon::Corner) },
                 Row { go: Some(Page::Monitor), ..row("Monitor", Icon::Monitor) },
                 Row { go: Some(Page::Color), ..row("Color", Icon::Color) },
                 Row { go: Some(Page::Size), ..row("Size", Icon::Size) },
@@ -274,6 +322,7 @@ impl Menu {
                 Row { act: Some(Action::Capture), check: Some(self.info.capture), gap: true, ..row("Show in Window Capture", Icon::None) },
                 Row { act: Some(Action::Alerts), check: Some(self.info.alerts), gap: true, ..row("Stream alerts", Icon::None) },
                 Row { act: Some(Action::AlertUrl), ..row("Copy alert URL", Icon::None) },
+                Row { act: Some(Action::Twitch), check: Some(self.info.twitch), gap: true, ..row("Twitch chat", Icon::None) },
             ],
             Page::Extras => vec![
                 Row { act: Some(Action::Stats), check: Some(self.info.stats), ..row("PC stats while napping", Icon::None) },
@@ -281,7 +330,28 @@ impl Menu {
                 Row { act: Some(Action::Stretch), check: Some(self.info.stretch), gap: true, ..row("Stretch reminders", Icon::None) },
                 Row { act: Some(Action::Water), check: Some(self.info.water), ..row("Water reminders", Icon::None) },
                 Row { act: Some(Action::Meetings), check: Some(self.info.meetings), gap: true, ..row("Meeting heads-up", Icon::None) },
+                Row { act: Some(Action::OnAir), check: Some(self.info.on_air), gap: true, ..row("On air sign", Icon::None) },
+                Row { act: Some(Action::Ping), check: Some(self.info.ping), ..row("Phone ping when away", Icon::None) },
+                Row { act: Some(Action::Quiet), check: Some(self.info.quiet), ..row("Quiet in games and slideshows", Icon::None) },
+                Row { act: Some(Action::Battery), check: Some(self.info.battery), gap: true, ..row("Battery heads-up", Icon::None) },
+                Row { act: Some(Action::Hotkey), check: Some(self.info.hotkey), ..row("Ctrl+Alt+K hides it", Icon::None) },
             ],
+            Page::Board => {
+                if self.info.lines.is_empty() {
+                    return vec![row("Nothing running: the kitten is napping", Icon::None)];
+                }
+                let mut v: Vec<Row> = self.info.lines.iter().take(BOARD_MAX).enumerate().map(|(i, l)| Row {
+                    act: Some(Action::Line(i)),
+                    sub: Some(if l.name.is_empty() { "(shared line)".into() } else { l.name.clone() }),
+                    dot: Some(mood_color(l.mood)),
+                    side: Some(if l.link { format!("{} \u{2197}", l.age) } else { l.age.clone() }),
+                    ..row(&l.text, Icon::None)
+                }).collect();
+                if self.info.lines.len() > BOARD_MAX {
+                    v.push(row(&format!("+{} more", self.info.lines.len() - BOARD_MAX), Icon::None));
+                }
+                v
+            }
             Page::Color => Vec::new(),
         }
     }
@@ -294,6 +364,7 @@ impl Menu {
             Page::Size => "Size",
             Page::Stream => "Streaming",
             Page::Extras => "Extras",
+            Page::Board => "Running now",
         }
     }
 
@@ -308,7 +379,7 @@ impl Menu {
             if r.gap {
                 y += 7.0;
             }
-            let h = if r.inert() { INFO_ROW } else { ROW };
+            let h = if r.sub.is_some() { ROW_TALL } else if r.inert() { INFO_ROW } else { ROW };
             let s = (y, h);
             y += h;
             s
@@ -611,7 +682,8 @@ impl Menu {
 
         if live && self.pill_a > 0.0 {
             let down = self.hover.and_then(&press).is_some();
-            c.fill(&rrect(6.0, self.pill_y + 2.0, cw - 12.0, ROW - 4.0, 11.0), (if down { PILL_DOWN } else { PILL }).fade(self.pill_a));
+            let ph = self.hover.and_then(|i| spans.get(i)).map_or(ROW, |s| s.1);
+            c.fill(&rrect(6.0, self.pill_y + 2.0, cw - 12.0, ph - 4.0, 11.0), (if down { PILL_DOWN } else { PILL }).fade(self.pill_a));
         }
         for (i, (row, &(y, h))) in rows.iter().zip(&spans).enumerate() {
             if row.gap {
@@ -619,6 +691,17 @@ impl Menu {
             }
             let squish = press(i).map_or(0.0, |k| (k * PI).sin());
             let mid = y + h / 2.0;
+            if let (Some(sub), Some(font), Some(bold)) = (&row.sub, self.regular.as_ref(), self.bold.as_ref()) {
+                // a board line: the mood's dot, the line, the program's name under it, its age at the right
+                let x0 = 30.0 + 2.0 * squish;
+                c.fill(&circle(17.0, mid - 4.0, 4.5), row.dot.unwrap_or(SOFT));
+                let side = row.side.as_deref().unwrap_or("");
+                let sw = measure(font, 11.0, side);
+                c.text(font, 11.0, cw - 14.0 - sw, mid - 0.5, side, SOFT);
+                c.text(bold, 12.5, x0, mid - 0.5, &fit(bold, 12.5, &row.label, cw - x0 - sw - 22.0), INK);
+                c.text(font, 10.5, x0, mid + 13.0, &fit(font, 10.5, sub, cw - x0 - 16.0), SOFT);
+                continue;
+            }
             let x0 = if row.icon == Icon::None { 16.0 } else { 38.0 } + 2.0 * squish;
             icon(&mut c, row.icon, 22.0, mid, live && self.hover == Some(i), t);
             if let Some(font) = self.regular.as_ref() {
@@ -644,6 +727,28 @@ impl Menu {
             }
         }
     }
+}
+
+/// The mood's dot on the session board: problems red, questions amber, waiting sand, work green.
+fn mood_color(m: scene::Mood) -> Rgba {
+    match m {
+        scene::Mood::Problem => Rgba::rgb(222, 84, 84),
+        scene::Mood::Question => Rgba::rgb(247, 160, 60),
+        scene::Mood::Waiting => Rgba::rgb(214, 186, 120),
+        _ => Rgba::rgb(110, 190, 120),
+    }
+}
+
+/// Text cut to fit w design pixels, with an ellipsis when it had to be cut.
+fn fit(font: &fontdue::Font, size: f32, s: &str, w: f32) -> String {
+    if measure(font, size, s) <= w {
+        return s.to_string();
+    }
+    let mut out: String = s.to_string();
+    while !out.is_empty() && measure(font, size, &(out.clone() + "\u{2026}")) > w {
+        out.pop();
+    }
+    out.trim_end().to_string() + "\u{2026}"
 }
 
 /// Keys the menu understands.
@@ -757,6 +862,15 @@ fn icon(c: &mut Canvas, icon: Icon, x: f32, y: f32, hot: bool, t: f32) {
                 let yy = y - 4.5 + i as f32 * 4.5;
                 c.fill(&circle(x - 5.0, yy, 1.2), col);
                 c.stroke(&line(x - 2.0, yy, x + 6.0 + if i == 1 { wig } else { 0.0 }, yy), col, 1.6);
+            }
+        }
+        Icon::Board => {
+            // three busy lines, each with its dot; the middle one slides while hovered
+            for i in 0..3 {
+                let yy = y - 5.0 + i as f32 * 5.0;
+                let dx = if i == 1 { wig } else { 0.0 };
+                c.fill(&circle(x - 5.5, yy, 1.7), if i == 0 { Rgba::rgb(222, 84, 84) } else { col });
+                c.fill(&rrect(x - 2.5 + dx, yy - 1.2, 9.0, 2.4, 1.2), col);
             }
         }
         Icon::Quit => {

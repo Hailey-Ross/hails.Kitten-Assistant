@@ -69,7 +69,8 @@ For other programs to hook into:
 kitten-assistant say "Copying: photos" --progress 3/10        a progress bar in the bubble
 kitten-assistant say "Waiting: deploy" --for 5m               a line that clears itself
 kitten-assistant wrap --line "Building" -- cargo build        line up while it runs, then idle or Failed
-kitten-assistant do cheer "Deployed!"                         sip, refill, stretch, yawn, look, wave, cheer
+kitten-assistant do cheer "Deployed!"                         sip, refill, stretch, yawn, look, wave, pet, cheer
+kitten-assistant sign "Lakers 98 | Celtics 95" --for 10m      your own message on the LED sign; `sign off`
 kitten-assistant status --json                                every busy line, with mood, age and progress
 kitten-assistant sessions                                     the same as tab-separated rows; `sessions clear`
 kitten-assistant say "Question: deploy?" --attention --open URL   the bubble hops; a click opens URL
@@ -79,6 +80,7 @@ kitten-assistant idle --cheer "Deployed!"                     end with a cheer i
 kitten-assistant watch --log build.log --tail --background    keep a line current from a log
 kitten-assistant wrap --pid 4120                              wait for a running process
 kitten-assistant timer 25m Focus                              a countdown, then a cheer
+kitten-assistant timer focus 25m 5m 4                         focus rounds with breaks, then a cheer
 kitten-assistant history                                      what ran today (history on|off)
 ```
 
@@ -88,7 +90,7 @@ by default, token required) lets browser extensions, containers or other compute
 These print their errors and exit with 1 instead of opening a message box. The full guide is in
 [docs/USAGE.md](docs/USAGE.md#hooking-other-programs-in).
 
-- `say` writes your line to the status file; text that isn't a command works the same without `say`. A status that is exactly one command word (`say`, `idle`, `status`, `sessions`, `do`, `wrap`, `watch`, `timer`, `history`, `calendar`, `quit`, `snapshot`, `update`, `version`, `help`) runs that command instead, so use `say` for those.
+- `say` writes your line to the status file; text that isn't a command works the same without `say`. A status that is exactly one command word (`say`, `idle`, `status`, `sessions`, `do`, `wrap`, `watch`, `timer`, `history`, `calendar`, `sign`, `ping`, `twitch`, `quit`, `snapshot`, `update`, `version`, `help`) runs that command instead, so use `say` for those.
 - `idle` sends the kitten back to its nap. Always end a job with it, or the kitten keeps typing.
 - `status` prints the line the kitten is showing right now, or `idle` while it naps. In PowerShell, pipe it on (`kitten-assistant status | Write-Output`, or `$line = kitten-assistant status | Out-String`): a plain `$line = kitten-assistant status` gets nothing.
 - The bubble's timer starts again whenever the text changes. Saying the same line again keeps the count going.
@@ -175,10 +177,11 @@ The first word of the status line picks how the kitten acts (any case; the word 
 
 ## The right-click menu
 
-Drag the kitten anywhere with the left mouse button; it remembers the spot and opens there next time. Right-click it for its menu, a little cream card with cat ears that pops open:
+Drag the kitten anywhere with the left mouse button; it remembers the spot and opens there next time. Stroke its head with the pointer, back and forth, and it purrs. Double-click it for **Running now**, every busy line at a glance: the program, a dot for its mood (orange a question, red a problem, sand waiting, green working) and how long it has been up; a click on a line with a link (↗) opens it. Right-click it for its menu, a little cream card with cat ears that pops open:
 
 | Item | What it does |
 |------|--------------|
+| **Running now (N)** | the same list of busy lines as a double-click |
 | **Back to corner** | moves the kitten back to the bottom-right of its display and forgets the dragged-to spot |
 | **Monitor** | a page listing every display (with the number Windows uses in Display settings); pick one and the kitten moves there and starts there from then on |
 | **Color** | a page of portraits, the kitten in each of its 32 coats (tabbies, solids, a tuxedo, pointed, calico and tortoiseshell, and fun ones up to galaxy and rainbow), so you can see a coat before you pick it. Patched coats get new patches each time you pick them |
@@ -198,6 +201,7 @@ Right-click > **Streaming** offers two ways to add the kitten to OBS (or any str
 
 - **Browser source** (the best way): turn it on, and the kitten copies a URL like `http://127.0.0.1:47614/kitten?key=...` to the clipboard and waves. In OBS, add a **Browser** source, paste the URL, and set the width and height to the kitten's size (300 x 250 at 100%). The kitten comes through on a transparent background, whether it is on top, covered by other windows or on another display. **Copy browser source URL** copies it again. The server only answers on this computer, and only with the key (`stream-key.txt` next to the exe; delete it for a new one).
 - **Show in Window Capture**: the kitten shows up in OBS's **Window Capture** list (look for kitten-assistant.exe). It still stays out of the taskbar.
+- **Twitch chat**: `kitten-assistant twitch yourchannel` and the kitten reads your chat as an anonymous guest (no account, it can never post): `!pet` makes it purr, `!cheer` cheers, and the first time someone chats each day it waves "Hi NAME!". `twitch off` or unchecking the row stops it.
 - **Stream alerts**: turns on the kitten's local endpoint at `127.0.0.1:47613` (only this computer can reach it, and every call needs the token in `listen-token.txt` next to the exe) and copies a ready-made URL that makes the kitten cheer, like `http://127.0.0.1:47613/do?action=cheer&text=Thanks+for+the+follow!&token=...`. Point your stream tool's follow, raid or sub alert at it (Streamer.bot, SAMMI and most others can fetch a URL); change `action` to `wave` or the `text` to your own words. **Copy alert URL** copies it again.
 
 ### Extras
@@ -211,10 +215,25 @@ Right-click > **Extras** holds the kitten's other jobs. Each one is off until yo
 | **Stretch reminders** | after 50 minutes at the PC the kitten stretches and asks you to stand up. Time away (5 minutes without a key press or mouse move) starts the count over. `remind_stretch=N` in the ini sets other minutes |
 | **Water reminders** | the same every 60 minutes, with a sip (`remind_water=N`) |
 | **Meeting heads-up** | 10 minutes before each meeting the kitten counts down to it, and says when it starts (`calendar_lead=N` for other minutes). Give it your calendar first: `kitten-assistant calendar URL`, with your calendar's private .ics link (Google Calendar calls it the "secret address in iCal format"; Outlook gives one when you publish a calendar) or an .ics file. `kitten-assistant calendar` shows the next meeting; unchecking the row (or `calendar off`) stops it |
+| **On air sign** | while OBS streams or records, the kitten puts on a headset and the LED sign lights up a red ON AIR. The kitten asks OBS through its WebSocket server (OBS 28 or later, on by default on most setups: Tools > WebSocket Server Settings) on this PC only. It finds the port and any password in OBS's own settings; `obs_port=` and `obs_password=` in the ini win over them |
+| **Quiet in games and slideshows** | while a full-screen game, a full-screen app or a presentation runs, the bubble doesn't hop, no sound plays and break reminders wait until it ends |
+| **Battery heads-up** | on a laptop running on battery at 20% or less, the kitten's screen shows a nearly empty battery and a line asks for the charger (again at 10%, with a hop); plugging in clears it. A PC without a battery never sees it |
+| **Ctrl+Alt+K hides it** | the shortcut hides the kitten and brings it back (it draws nothing while hidden). If another program already uses Ctrl+Alt+K, the kitten says so |
+| **Phone ping when away** | a question or a problem that has waited 5 minutes while you've been away from the PC for 5 minutes goes to your phone, once per line. Give it a place to send first: `kitten-assistant ping URL` with an [ntfy](https://ntfy.sh) topic URL (free, no account: install the ntfy app and subscribe to the same topic) or a Discord webhook URL, then `kitten-assistant ping test`. `ping_after=N` sets other minutes, `ping_text=0` sends a plain "something is waiting" without the line's text. Unchecking the row (or `ping off`) stops it |
+
+The LED sign takes messages too, from you or any script: `kitten-assistant sign "Lakers 98 | Celtics 95 | 4th quarter 2:31"` scrolls each piece in its own color, busy or napping, until `sign off` (`--for 10m` takes it down on its own; the local endpoint has `/sign` for the same). ON AIR comes first, then a message, then the song.
 
 | Now playing | PC stats while napping |
 |-------------|------------------------|
 | ![The kitten typing in a hard hat behind a black LED sign on the front of the desk: a spectrum analyzer with green, yellow and red bars on the left, "Clair de Lune" in amber dot-matrix letters scrolling across the rest](docs/nowplaying.png) | ![The kitten asleep on its keyboard, its screen showing CPU and RAM meters](docs/stats.png) |
+
+| On air sign | Your own message on the sign |
+|-------------|------------------------------|
+| ![The kitten typing in a headset with a microphone boom, the LED sign in front of the desk showing ON AIR in red letters beside a glowing red light](docs/onair.png) | ![The kitten asleep at the desk while the LED sign scrolls a basketball score in amber, red and blue dot-matrix letters](docs/sign.png) |
+
+| Running now (double-click) | Petting |
+|----------------------------|---------|
+| ![The Running now card: four busy lines, each with a colored mood dot, the program's name under it and how long it has been up](docs/menu-board.png) | ![The kitten with its eyes closed and its head tilted, purring, with little pink hearts floating up](docs/pet.png) |
 
 Monitor, Color, Size, Streaming and Extras slide in as pages with a back button. The keyboard works too: the arrow keys move, Enter or Space picks, Left or Backspace goes back, and Escape goes back or closes the menu. Clicking anywhere else closes it.
 
@@ -225,8 +244,8 @@ Every choice is saved in `kitten-assistant.ini` next to the exe. Delete that fil
 </p>
 
 <p align="center">
-  <img src="docs/menu-streaming.png" alt="The Streaming page of the menu: Browser source (checked), Copy browser source URL, Show in Window Capture, Stream alerts, Copy alert URL" width="300">
-  <img src="docs/menu-extras.png" alt="The Extras page of the menu: PC stats while napping, Now playing, Stretch reminders, Water reminders, Meeting heads-up" width="300">
+  <img src="docs/menu-streaming.png" alt="The Streaming page of the menu: Browser source (checked), Copy browser source URL, Show in Window Capture, Stream alerts, Copy alert URL, Twitch chat" width="300">
+  <img src="docs/menu-extras.png" alt="The Extras page of the menu: PC stats while napping, Now playing, Stretch reminders, Water reminders, Meeting heads-up, On air sign, Phone ping when away, Quiet in games and slideshows, Battery heads-up, Ctrl+Alt+K hides it" width="300">
 </p>
 
 ## Options
@@ -314,13 +333,17 @@ kitten-assistant snapshot problem.png --busy "Failed: release build" --bg 6a8caf
 kitten-assistant snapshot done.png --done --time 3.3 --bg 6a8caf
 kitten-assistant snapshot nap.png --bg 6a8caf
 kitten-assistant snapshot nowplaying.png --busy "Building: release" --nap music --time 0.05 --bg 6a8caf
+kitten-assistant snapshot onair.png --busy "Live: speedrun practice" --onair --bg 6a8caf
+kitten-assistant snapshot sign.png --sign "Lakers 98 | Celtics 95 | 4th quarter 2:31" --time 2.0 --bg 6a8caf
+kitten-assistant snapshot pet.png --busy "Writing release notes" --event pet@0.45 --bg 6a8caf
 kitten-assistant snapshot stats.png --nap stats --bg 6a8caf
 kitten-assistant snapshot menu.png --menu color --hover 10
 kitten-assistant snapshot menu-streaming.png --menu stream
-kitten-assistant snapshot menu-extras.png --menu extras --hover 1
+kitten-assistant snapshot menu-extras.png --menu extras --hover 5
+kitten-assistant snapshot menu-board.png --menu board --hover 0
 ```
 
-`--time SECONDS` picks the animation moment and `--scale N` the size (default 2). `--screen N` picks the mood's screen 0-7 (typing: 0 code, 1 progress bars, 2 equalizer, 3 gear, 4 graph), `--sip` draws a coffee sip, `--coat NAME` picks a color (for example `--coat "Gray tabby"`) and `--seed N` moves the patches on patched coats. `--nap stats` and `--nap music` show the PC stats screen and the LED sign with a made-up song (its analyzer dances to made-up music too), and `--menu main|monitor|color|size|stream|extras` draws the menu instead (`--hover N` highlights a row or a coat). The menu shots are cropped to the card afterward. Leave out `--bg` for a transparent PNG.
+`--time SECONDS` picks the animation moment and `--scale N` the size (default 2). `--screen N` picks the mood's screen 0-7 (typing: 0 code, 1 progress bars, 2 equalizer, 3 gear, 4 graph), `--sip` draws a coffee sip, `--coat NAME` picks a color (for example `--coat "Gray tabby"`) and `--seed N` moves the patches on patched coats. `--nap stats` and `--nap music` show the PC stats screen and the LED sign with a made-up song (its analyzer dances to made-up music too), `--sign TEXT` puts a message on the sign, `--onair` shows the headset and ON AIR, and `--menu main|board|monitor|color|size|stream|extras` draws the menu instead (`--hover N` highlights a row or a coat). The menu shots are cropped to the card afterward. Leave out `--bg` for a transparent PNG.
 
 ### A greeting GIF
 

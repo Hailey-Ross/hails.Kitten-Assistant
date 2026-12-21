@@ -1,12 +1,26 @@
 //! The DJ LED sign in front of the desk (right-click > Extras > Now playing): a dot-matrix board that steps the song
 //! playing, its artist and album and the time into it across, one column of dots at a time, beside
-//! a spectrum analyzer with falling peak caps. Shown busy or napping, while something plays.
+//! a spectrum analyzer with falling peak caps. Shown busy or napping, while something plays. The same sign also
+//! scrolls a message a program sent (`kitten-assistant sign`), and holds a red ON AIR while the microphone is in use.
 
 use super::*;
 use tiny_skia::PathBuilder;
 
-/// What the sign shows, read from Windows' media controls.
+/// What the sign is showing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SignKind {
+    /// the song playing: title, artist, album, time and a progress row
+    #[default]
+    Music,
+    /// a program's message in `title`: pieces split at " | " scroll by in turn
+    Message,
+    /// the microphone is in use: ON AIR, standing still, and a red light that pulses
+    OnAir,
+}
+
+/// What the sign shows, read from Windows' media controls (or a message, or ON AIR).
 pub struct Ticker {
+    pub kind: SignKind,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -146,7 +160,35 @@ fn level(i: usize, t: f32) -> f32 {
     (0.42 - 0.03 * f + wave + beat).clamp(0.05, 1.0)
 }
 
+/// The colors a message's pieces take in turn.
+const PIECE_COLORS: [Rgba; 4] = [AMBER, Rgba::rgb(255, 84, 70), Rgba::rgb(90, 180, 255), GREEN];
+const ON_AIR_RED: Rgba = Rgba::rgb(255, 52, 52);
+
 impl Ticker {
+    /// A message for the sign: `a | b | c` scrolls by as three pieces in turn, each in its own color.
+    pub fn message(text: &str, since: f64) -> Ticker {
+        Ticker { kind: SignKind::Message, title: text.to_string(), since, ..Ticker::blank() }
+    }
+
+    /// ON AIR, while the microphone is in use.
+    pub fn on_air() -> Ticker {
+        Ticker { kind: SignKind::OnAir, title: "ON AIR".into(), ..Ticker::blank() }
+    }
+
+    fn blank() -> Ticker {
+        Ticker {
+            kind: SignKind::Music,
+            title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            pos: 0.0,
+            len: 0.0,
+            at: 0.0,
+            since: 0.0,
+            levels: Some(([0.0; BARS], [0.0; BARS])),
+        }
+    }
+
     /// Seconds into the song at scene time `t`.
     fn pos_at(&self, t: f64) -> f32 {
         let p = self.pos + (t - self.at).max(0.0) as f32;
@@ -155,6 +197,20 @@ impl Ticker {
 
     /// The pieces that go by, each in its own color.
     fn pieces(&self, t: f64) -> Vec<(String, Rgba)> {
+        match self.kind {
+            SignKind::OnAir => return vec![(self.title.clone(), ON_AIR_RED)],
+            SignKind::Message => {
+                return self
+                    .title
+                    .split(" | ")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .enumerate()
+                    .map(|(i, s)| (s.to_string(), PIECE_COLORS[i % PIECE_COLORS.len()]))
+                    .collect();
+            }
+            SignKind::Music => {}
+        }
         let mut v = vec![(self.title.clone(), AMBER)];
         if !self.artist.is_empty() {
             v.push((self.artist.clone(), Rgba::rgb(255, 84, 70)));
@@ -251,6 +307,23 @@ fn strip(font: Option<&fontdue::Font>, pieces: &[(String, Rgba)]) -> Vec<(u8, us
     strip
 }
 
+/// Text standing still in the middle of the matrix (ON AIR): exactly COLS columns, so it never moves.
+fn centered(font: Option<&fontdue::Font>, text: &str) -> Vec<(u8, usize)> {
+    let mut cols: Vec<u8> = Vec::new();
+    for ch in text.chars() {
+        cols.extend(glyph(font, ch));
+        cols.push(0);
+    }
+    cols.pop();
+    cols.truncate(COLS);
+    let left = (COLS - cols.len()) / 2;
+    let mut v = vec![(0u8, 0usize); COLS];
+    for (i, b) in cols.into_iter().enumerate() {
+        v[left + i] = (b, 0);
+    }
+    v
+}
+
 /// Every lit dot of the strip, then its first COLS columns again.
 fn draw_lit(strip: &[(u8, usize)], pieces: &[(String, Rgba)], sc: f32) -> Option<Pixmap> {
     let n = strip.len() + COLS;
@@ -281,7 +354,8 @@ impl Scene {
         let tf = t as f32;
         let sc = c.sc;
         let pieces = k.pieces(t);
-        let key: String = pieces.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join("\u{1}");
+        let still = k.kind == SignKind::OnAir;
+        let key: String = format!("{:?}\u{2}", k.kind) + &pieces.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join("\u{1}");
         let mut cache = self.sign_cache.borrow_mut();
         if cache.as_ref().map_or(true, |s| s.sc != sc) {
             let Some(face) = draw_face(sc) else { return };
@@ -290,13 +364,26 @@ impl Scene {
         let Some(sign) = cache.as_mut() else { return };
         if sign.key != key {
             let font = self.regular.as_ref().or(self.bold.as_ref());
-            let s = strip(font, &pieces);
+            let s = if still { centered(font, &k.title) } else { strip(font, &pieces) };
             let Some(lit) = draw_lit(&s, &pieces, sc) else { return };
             sign.lit = lit;
             sign.len = s.len().max(1);
             sign.key = key;
         }
         c.blit(&sign.face, FACE_AT.0, FACE_AT.1);
+
+        if still {
+            // on air: a red light where the analyzer sits, glowing up and down, and the words standing still
+            let pulse = 0.55 + 0.45 * (tf * 2.0 * PI * 0.7).sin().abs();
+            let (lx, ly) = (EQ_X + 22.0, MY + 9.5);
+            c.fill(&circle(lx, ly, 9.5), ON_AIR_RED.fade(0.16 * pulse));
+            c.fill(&circle(lx, ly, 6.5), ON_AIR_RED.fade(0.35 + 0.5 * pulse));
+            c.fill(&circle(lx - 1.8, ly - 1.8, 2.0), WHITE.fade(0.5 * pulse));
+            c.clip(Some(&rrect(MX - 2.5, MY - 2.5, COLS as f32 * PITCH, ROWS as f32 * PITCH + 2.0, 0.0)));
+            c.blit_shifted(&sign.lit, LIT_AT.0, LIT_AT.1, 0.0);
+            c.clip(None);
+            return;
+        }
 
         // the spectrum analyzer: segments light from the bottom, green, then yellow, then red, each bar with a peak
         // cap that holds and then falls
@@ -349,7 +436,7 @@ impl Scene {
         c.clip(None);
 
         // how far into the song: a row of small dots that fill from the left
-        if k.len > 0.0 {
+        if k.kind == SignKind::Music && k.len > 0.0 {
             let f = (k.pos_at(t) / k.len).clamp(0.0, 1.0);
             let filled = ((f * COLS as f32).round() as usize).min(COLS);
             let row: Vec<(f32, f32)> = (0..filled).map(|x| (MX + x as f32 * PITCH, PROGRESS_Y)).collect();

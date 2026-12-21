@@ -15,7 +15,7 @@ mod more;
 mod screens;
 mod ticker;
 
-pub use ticker::Ticker;
+pub use ticker::{SignKind, Ticker};
 
 #[cfg(test)]
 thread_local! {
@@ -657,6 +657,8 @@ const CHEER_SECS: f64 = 2.5;
 const UP_TO_DATE_SECS: f64 = 3.0;
 /// Seconds the hello wave lasts when the kitten starts.
 const GREET_SECS: f64 = 3.5;
+/// how long one pet lasts (stroking on keeps it going)
+pub const PET_SECS: f64 = 2.8;
 /// A looping greeting repeats every this many seconds (the wave, the bob, the sway, the blink all fit it).
 pub const GREET_LOOP: f64 = 4.0;
 
@@ -704,6 +706,8 @@ pub struct Pose {
     up_to_date: Option<f32>,
     /// seconds into the hello wave, None outside it
     greet: Option<f32>,
+    /// 0..1 through being petted, None outside it
+    pet: Option<f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -796,6 +800,12 @@ pub struct Scene {
     pub ticker: Option<Ticker>,
     /// the LED sign's drawings kept between frames
     sign_cache: std::cell::RefCell<Option<ticker::SignCache>>,
+    /// the microphone is in use (right-click > Extras > On air sign): the kitten wears a headset
+    pub on_air: bool,
+    /// on battery and low (percent): the screen shows a nearly empty battery, over whatever it showed
+    pub battery: Option<u8>,
+    /// when the kitten was last petted (the pointer stroked over its head)
+    pet_at: f64,
 }
 
 /// The napping screen's other looks.
@@ -821,6 +831,9 @@ impl Scene {
             nap_view: None,
             ticker: None,
             sign_cache: std::cell::RefCell::new(None),
+            on_air: false,
+            battery: None,
+            pet_at: f64::NEG_INFINITY,
             busy: false,
             task: String::new(),
             others: 0,
@@ -903,6 +916,7 @@ impl Scene {
             free: true,
             yawn: 0.0,
             pen: None,
+            pet: None,
         };
         let mut c = Canvas::new_at(pix, sc, cx - CX * sc, cy + 6.0 * sc);
         self.head(&mut c, &p);
@@ -1024,6 +1038,20 @@ impl Scene {
         self.greet_at = t;
         self.greet_secs = GREET_SECS;
         self.greet_text = text.map(str::trim).filter(|s| !s.is_empty()).map(|s| (s.to_string(), None));
+    }
+
+    /// The point (design pixels) is on the kitten's head, where it was last drawn.
+    pub fn head_hit(&self, x: f32, y: f32) -> bool {
+        let hy = if self.last_head[0].is_nan() { 137.0 } else { self.last_head[0] };
+        let (dx, dy) = ((x - CX) / 54.0, (y - (hy - 8.0)) / 50.0);
+        dx * dx + dy * dy <= 1.0
+    }
+
+    /// Petted: the eyes squeeze shut, the head leans into the hand, it purrs and little hearts float up. A new pet
+    /// while one runs keeps it going instead of starting over.
+    pub fn pet(&mut self, t: f64) {
+        let p = (t - self.pet_at) / PET_SECS;
+        self.pet_at = if (0.0..1.0).contains(&p) { t - PET_SECS * p.min(0.4) } else { t };
     }
 
     /// The hello wave the kitten gives when it starts: a paw up beside the head, a "hi!" in the bubble.
@@ -1327,6 +1355,13 @@ impl Scene {
             hy -= 4.0 * reach;
         }
         let yawn = yawning.map_or(0.0, |p| bump(p, 0.1, 0.35, 0.65, 0.9));
+        // petted: the head leans into the hand and nuzzles a little, the eyes squeeze shut
+        let pet = {
+            let k = (t - self.pet_at) / PET_SECS;
+            (0.0..1.0).contains(&k).then_some(k as f32)
+        };
+        let lean = pet.map_or(0.0, |p| bump(p, 0.0, 0.15, 0.8, 1.0));
+        hy += 3.0 * lean;
         // a new activity takes the paws over from where the last one left them
         // (a loop's own phases count too: drawing or stepping back, playing or taking notes)
         let phase = u8::from(plan.is_some_and(|x| x.0 < 1.0)) + 2 * u8::from(notes.is_some()) + 4 * u8::from(greeting.is_some());
@@ -1408,13 +1443,16 @@ impl Scene {
         }
         self.last_head = head;
         let [hy, sway, droop] = head;
+        let sway = sway + lean * (5.0 + 2.0 * (tf * 2.0 * PI * 1.1).sin());
+        let droop = droop * (1.0 - lean);
         // the eyes follow where they should be: lids come down before they shut (nap, sip, yawn, stretch, the pleased
         // full mug) and lift again after; a blink stays quick
         let close = if busy || greeting.is_some() { 0.0 } else { 1.0f32 }
             .max(sip.map_or(0.0, |p| bump(p, 0.26, 0.38, 0.66, 0.76)))
             .max(if pleased { 1.0 } else { 0.0 })
             .max(yawn)
-            .max(reach);
+            .max(reach)
+            .max(lean);
         let k = 1.0 - (-dt * 12.0).exp();
         for (e, goal) in self.eyes.iter_mut().zip([look, lid, close]) {
             *e += (goal - *e) * k;
@@ -1452,6 +1490,7 @@ impl Scene {
             pen: self.pen,
             up_to_date: up,
             greet: greeting,
+            pet,
         }
     }
 
@@ -1516,6 +1555,12 @@ impl Scene {
             c.fill(&circle(x, y, 1.1), INK);
         }
         self.head(&mut c, p);
+        if self.on_air {
+            self.headset(&mut c, p);
+        }
+        if let Some(k) = p.pet {
+            self.purr(&mut c, k, p);
+        }
         if p.greet.is_some() {
             self.waving_paw(&mut c, p);
         }
@@ -1829,6 +1874,59 @@ impl Scene {
         c.stroke(&line(CX, hy - 59.0, CX, hy - 36.0), shade, 4.0);
         c.blob(&rrect(CX - 44.0, hy - 37.0, 88.0, 7.0, 3.5), hat);
         c.stroke(&line(CX - 40.0, hy - 32.0, CX + 40.0, hy - 32.0), shade.fade(0.7), 1.2);
+    }
+
+    /// A headset while the microphone is in use: a band over the head, a cup on each side, a mic on a boom by the
+    /// mouth with a little red light.
+    fn headset(&self, c: &mut Canvas, p: &Pose) {
+        let hy = p.hy;
+        let (band, cup, pad) = (Rgba::rgb(58, 58, 70), Rgba::rgb(78, 78, 92), Rgba::rgb(40, 40, 50));
+        let arc: Vec<(f32, f32)> = (0..=24)
+            .map(|i| {
+                let a = PI + i as f32 / 24.0 * PI;
+                (CX + 49.0 * a.cos(), hy - 6.0 + 40.0 * a.sin())
+            })
+            .collect();
+        c.stroke(&polyline(&arc), INK, 7.5);
+        c.stroke(&polyline(&arc), band, 4.5);
+        for s in [-1.0f32, 1.0] {
+            c.blob(&rrect(CX + s * 50.0 - 7.0, hy - 15.0, 14.0, 24.0, 6.0), cup);
+            c.fill(&rrect(CX + s * 50.0 - 3.5 - s * 2.0, hy - 11.0, 7.0, 16.0, 3.5), pad);
+        }
+        // the boom curls from the left cup round to the mouth
+        let boom = quad(CX - 50.0, hy + 4.0, CX - 40.0, hy + 26.0, CX - 14.0, hy + 19.0);
+        c.stroke(&boom, INK, 4.6);
+        c.stroke(&boom, band, 2.4);
+        c.blob(&oval(CX - 19.0, hy + 14.5, 10.0, 8.0), pad);
+        c.fill(&circle(CX - 46.0, hy - 9.0, 1.8), Rgba::rgb(255, 60, 60));
+    }
+
+    /// Being petted: hearts float up beside the head and purr lines hum by the cheeks.
+    fn purr(&self, c: &mut Canvas, k: f32, p: &Pose) {
+        let fade = if k < 0.1 { k / 0.1 } else if k > 0.8 { (1.0 - k) / 0.2 } else { 1.0 };
+        for (i, (x0, size)) in [(CX + 44.0, 7.0f32), (CX + 60.0, 5.0), (CX - 56.0, 5.5)].into_iter().enumerate() {
+            let ph = (k * 1.6 + i as f32 * 0.33).fract();
+            let (hx, hy, r) = (x0 + 4.0 * (ph * 7.0).sin(), p.hy - 36.0 - ph * 40.0, size * (0.8 + 0.4 * ph));
+            let heart = poly(&(0..32).map(|j| {
+                let a = j as f32 / 32.0 * 2.0 * PI;
+                let x = 16.0 * a.sin().powi(3);
+                let y = 13.0 * a.cos() - 5.0 * (2.0 * a).cos() - 2.0 * (3.0 * a).cos() - (4.0 * a).cos();
+                (hx + x * r / 16.0, hy - y * r / 16.0)
+            }).collect::<Vec<_>>());
+            let a = fade * (ph * PI).sin();
+            c.fill(&heart, Rgba::rgb(255, 120, 160).fade(a));
+            c.stroke(&heart, INK.fade(0.5 * a), 1.0);
+        }
+        // purring: little waves by each cheek, humming
+        for s in [-1.0f32, 1.0] {
+            let x = CX + s * 62.0;
+            let wob = (k * 60.0).sin();
+            let pts: Vec<(f32, f32)> = (0..=8).map(|j| {
+                let u = j as f32 / 8.0;
+                (x + s * (u * 7.0), p.hy + 10.0 + 2.0 * ((u * 4.0 + wob) * PI).sin())
+            }).collect();
+            c.stroke(&polyline(&pts), INK.fade(0.55 * fade), 1.3);
+        }
     }
 
     /// Round reading glasses over the eyes while researching.
@@ -2353,10 +2451,31 @@ impl Scene {
         if self.busy && self.egg && self.mood == Mood::Busy && self.screen == 0 {
             self.screen_egg(c, t);
         }
+        if let Some(pct) = self.battery {
+            self.battery_screen(c, t, pct);
+        }
         // glass glare
         c.fill(&poly(&[(203.0, 124.0), (226.0, 124.0), (208.0, 150.0), (203.0, 150.0)]), WHITE.fade(0.10));
         c.clip(None);
         c.stroke(&screen, INK, 1.6);
+    }
+
+    /// Low battery: a battery outline with a sliver of red that blinks, the percent under it, and a plug that
+    /// nudges toward it (the screen is x 199..277, y 121..181, already clipped).
+    fn battery_screen(&self, c: &mut Canvas, t: f32, pct: u8) {
+        c.fill(&rrect(199.0, 121.0, 78.0, 60.0, 7.0), SCREEN_OFF);
+        let light = Rgba::rgb(230, 226, 255);
+        c.stroke(&rrect(218.0, 136.0, 34.0, 18.0, 3.5), light, 2.0);
+        c.fill(&rrect(252.5, 141.0, 3.5, 8.0, 1.2), light);
+        let on = (t * 1.6).fract() < 0.65;
+        let w = (29.0 * pct.min(100) as f32 / 100.0).max(3.0);
+        c.fill(&rrect(220.5, 138.5, w, 13.0, 2.0), RED.fade(if on { 1.0 } else { 0.35 }));
+        // the plug: a body and two prongs, sliding in and out a little
+        let dx = 2.5 * (t * 2.2).sin();
+        c.fill(&rrect(203.0 + dx, 141.5, 8.0, 7.0, 2.0), SAND);
+        c.stroke(&line(211.0 + dx, 143.3, 214.5 + dx, 143.3), SAND, 1.4);
+        c.stroke(&line(211.0 + dx, 146.2, 214.5 + dx, 146.2), SAND, 1.4);
+        self.label(c, 9.0, 235.0, 171.0, &format!("{pct}%"), light);
     }
 
     /// The napping screen's other looks (the screen is x 199..277, y 121..181, already clipped and dark).
@@ -3332,6 +3451,7 @@ mod bench {
 
     fn bench_ticker() -> Ticker {
         Ticker {
+            kind: SignKind::Music,
             title: "Clair de Lune".into(),
             artist: "Claude Debussy".into(),
             album: "Suite bergamasque".into(),
