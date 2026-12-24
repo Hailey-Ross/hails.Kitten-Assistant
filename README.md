@@ -219,6 +219,8 @@ Right-click > **Extras** holds the kitten's other jobs. Each one is off until yo
 | **Quiet in games and slideshows** | while a full-screen game, a full-screen app or a presentation runs, the bubble doesn't hop, no sound plays and break reminders wait until it ends |
 | **Battery heads-up** | on a laptop running on battery at 20% or less, the kitten's screen shows a nearly empty battery and a line asks for the charger (again at 10%, with a hop); plugging in clears it. A PC without a battery never sees it |
 | **Ctrl+Alt+K hides it** | the shortcut hides the kitten and brings it back (it draws nothing while hidden). If another program already uses Ctrl+Alt+K, the kitten says so |
+| **Always send crash reports** | after a crash, the kitten asks on its next start (right-click > **Crash report waiting**: show the report, send it, or don't). With this row checked it sends without asking. See [Crash reports and usage counts](#crash-reports-and-usage-counts) |
+| **Share usage counts** | off until you check it: once a day the kitten sends how often each command, feature and menu was used, as named counts only, never text. Unchecking it deletes the counts not yet sent |
 | **Phone ping when away** | a question or a problem that has waited 5 minutes while you've been away from the PC for 5 minutes goes to your phone, once per line. Give it a place to send first: `kitten-assistant ping URL` with an [ntfy](https://ntfy.sh) topic URL (free, no account: install the ntfy app and subscribe to the same topic) or a Discord webhook URL, then `kitten-assistant ping test`. `ping_after=N` sets other minutes, `ping_text=0` sends a plain "something is waiting" without the line's text. Unchecking the row (or `ping off`) stops it |
 
 The LED sign takes messages too, from you or any script: `kitten-assistant sign "Lakers 98 | Celtics 95 | 4th quarter 2:31"` scrolls each piece in its own color, busy or napping, until `sign off` (`--for 10m` takes it down on its own; the local endpoint has `/sign` for the same). ON AIR comes first, then a message, then the song.
@@ -245,7 +247,7 @@ Every choice is saved in `kitten-assistant.ini` next to the exe. Delete that fil
 
 <p align="center">
   <img src="docs/menu-streaming.png" alt="The Streaming page of the menu: Browser source (checked), Copy browser source URL, Show in Window Capture, Stream alerts, Copy alert URL, Twitch chat" width="300">
-  <img src="docs/menu-extras.png" alt="The Extras page of the menu: PC stats while napping, Now playing, Stretch reminders, Water reminders, Meeting heads-up, On air sign, Phone ping when away, Quiet in games and slideshows, Battery heads-up, Ctrl+Alt+K hides it" width="300">
+  <img src="docs/menu-extras.png" alt="The Extras page of the menu: PC stats while napping, Now playing, Stretch reminders, Water reminders, Meeting heads-up, On air sign, Phone ping when away, Quiet in games and slideshows, Battery heads-up, Ctrl+Alt+K hides it, Always send crash reports, Share usage counts" width="300">
 </p>
 
 ## Options
@@ -268,6 +270,12 @@ Options can go before or after the command. `kitten-assistant version` (or `--ve
 | It keeps typing after the job ended | The job stopped before it wrote `idle`. |
 | Nothing happens when I start it | A kitten is already running (maybe dragged off-screen): run `kitten-assistant quit` and start it again. |
 | My screenshot has no kitten | Ordinary screenshot tools may miss see-through windows. Use `snapshot` (see below). |
+
+### Crash reports and usage counts
+
+When the kitten crashes, it saves a crash report next to the exe (`reports\`) and asks about it on its next start: its line says so, and right-click > **Crash report waiting** shows the report in Notepad, sends it, or deletes it. Nothing is sent unless you say so, or you checked **Always send crash reports**. **Share usage counts** stays off until you turn it on.
+
+Reports go to submit.hails.app, signed with a key the kitten makes for your install the first time it sends anything (kept encrypted for your Windows account, never in the exe). A report holds the crash line, the version, Windows 10 or 11, a backtrace and the end of the kitten's log. Before anything is sent, the kitten replaces anything that looks like a password, token, key or private calendar or webhook link with `[secret]`. Paths and names stay, so the bug can be found. A build without a build number never sends anything.
 
 Errors are written to `%TEMP%\kitten-assistant.log`. Still stuck? Open an [issue](https://github.com/Hailey-Ross/hails.Kitten-Assistant/issues/new) with what you did, what you saw and that log.
 

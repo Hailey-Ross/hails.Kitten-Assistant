@@ -34,6 +34,14 @@ pub enum Action {
     Quiet,
     Hotkey,
     Battery,
+    /// a crash report from the last run: open the scrubbed report, send it, or drop it
+    CrashShow,
+    CrashSend,
+    CrashSkip,
+    /// Extras > Always send crash reports
+    CrashAlways,
+    /// Extras > Share usage counts
+    Usage,
     /// the session board's row N: open that line's link
     Line(usize),
     Quit,
@@ -52,6 +60,7 @@ enum Page {
     Stream,
     Extras,
     Board,
+    Crash,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -132,6 +141,11 @@ pub struct Info {
     pub hotkey: bool,
     /// Extras > Battery heads-up
     pub battery: bool,
+    /// a crash report from the last run waits for an answer
+    pub crash: bool,
+    /// Extras > Always send crash reports, Share usage counts
+    pub crash_always: bool,
+    pub usage: bool,
     /// every busy line, the shown one first (the session board)
     pub lines: Vec<BoardLine>,
 }
@@ -180,11 +194,11 @@ const DIVIDER: Rgba = Rgba::rgb(236, 222, 206);
 
 /// The window size the menu needs (design pixels): the largest card plus the margin.
 pub fn window_size() -> (f32, f32) {
-    let pages = [Page::Main, Page::Monitor, Page::Color, Page::Size, Page::Stream, Page::Extras, Page::Board];
-    // the main page is the tallest list (14 rows, the version line and two dividers); monitors are few, and the board
+    let pages = [Page::Main, Page::Monitor, Page::Color, Page::Size, Page::Stream, Page::Extras, Page::Board, Page::Crash];
+    // the main page is the tallest list (15 rows with a crash report waiting, the version line and two dividers); monitors are few, and the board
     // stops at BOARD_MAX lines
     let w = pages.iter().map(|&p| card_width(p)).fold(0.0, f32::max);
-    let h = (HEADER + PAD * 2.0 + 14.0 * ROW).max(HEADER + PAD * 2.0 + BOARD_MAX as f32 * ROW_TALL + INFO_ROW).max(HEADER + grid_height() + FOOTER + PAD * 2.0);
+    let h = (HEADER + PAD * 2.0 + 15.0 * ROW).max(HEADER + PAD * 2.0 + BOARD_MAX as f32 * ROW_TALL + INFO_ROW).max(HEADER + grid_height() + FOOTER + PAD * 2.0);
     (w + MARGIN * 2.0, h + MARGIN * 2.0)
 }
 
@@ -196,6 +210,7 @@ fn card_width(p: Page) -> f32 {
         Page::Stream => 236.0,
         Page::Extras => 236.0,
         Page::Board => 300.0,
+        Page::Crash => 236.0,
         Page::Color => PAD * 2.0 + COLS as f32 * TILE + (COLS - 1) as f32 * TILE_GAP,
     }
 }
@@ -287,7 +302,12 @@ impl Menu {
     fn rows(&self, page: Page) -> Vec<Row> {
         let row = |label: &str, icon: Icon| Row { label: label.into(), icon, check: None, go: None, act: None, gap: false, sub: None, dot: None, side: None };
         match page {
-            Page::Main => vec![
+            Page::Main => {
+                let mut v = Vec::new();
+                if self.info.crash {
+                    v.push(Row { go: Some(Page::Crash), ..row("Crash report waiting", Icon::Bell) });
+                }
+                v.extend([
                 Row { go: Some(Page::Board), ..row(&format!("Running now ({})", self.info.lines.len()), Icon::Board) },
                 Row { act: Some(Action::Corner), gap: true, ..row("Back to corner", Icon::Corner) },
                 Row { go: Some(Page::Monitor), ..row("Monitor", Icon::Monitor) },
@@ -302,6 +322,15 @@ impl Menu {
                 Row { act: Some(Action::CheckUpdate), gap: true, ..row("Check for Update", Icon::Update) },
                 row(&version_text(), Icon::None),
                 Row { act: Some(Action::Quit), ..row("Quit", Icon::Quit) },
+                ]);
+                v
+            }
+            Page::Crash => vec![
+                row("The kitten crashed last time", Icon::None),
+                Row { act: Some(Action::CrashShow), ..row("Show the report", Icon::None) },
+                Row { act: Some(Action::CrashSend), ..row("Send it", Icon::None) },
+                Row { act: Some(Action::CrashSkip), ..row("Don't send", Icon::None) },
+                Row { act: Some(Action::CrashAlways), check: Some(self.info.crash_always), gap: true, ..row("Always send crash reports", Icon::None) },
             ],
             Page::Monitor => self.info.monitors.iter().enumerate()
                 .map(|(i, (name, home))| Row { act: Some(Action::Monitor(i)), check: Some(*home), ..row(name, Icon::None) })
@@ -335,6 +364,8 @@ impl Menu {
                 Row { act: Some(Action::Quiet), check: Some(self.info.quiet), ..row("Quiet in games and slideshows", Icon::None) },
                 Row { act: Some(Action::Battery), check: Some(self.info.battery), gap: true, ..row("Battery heads-up", Icon::None) },
                 Row { act: Some(Action::Hotkey), check: Some(self.info.hotkey), ..row("Ctrl+Alt+K hides it", Icon::None) },
+                Row { act: Some(Action::CrashAlways), check: Some(self.info.crash_always), gap: true, ..row("Always send crash reports", Icon::None) },
+                Row { act: Some(Action::Usage), check: Some(self.info.usage), ..row("Share usage counts", Icon::None) },
             ],
             Page::Board => {
                 if self.info.lines.is_empty() {
@@ -365,6 +396,7 @@ impl Menu {
             Page::Stream => "Streaming",
             Page::Extras => "Extras",
             Page::Board => "Running now",
+            Page::Crash => "Crash report",
         }
     }
 

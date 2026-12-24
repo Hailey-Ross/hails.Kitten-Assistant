@@ -740,6 +740,8 @@ all the defaults.
 | `hotkey`        | **Ctrl+Alt+K hides it**        | `1` or `0` (default)                                     |
 | `focus`         | `timer focus`                  | the running focus session (start, work, break, rounds); removed when it ends or by `timer stop` |
 | `quiet`         | **Quiet in games and slideshows** | `1` or `0` (default)                                  |
+| `crash_reports` | **Always send crash reports**  | `always` sends a crash report on the next start without asking; `ask` or missing (default) asks |
+| `usage`         | **Share usage counts**         | `1` sends named usage counts once a day; `0` or missing (default) sends none |
 | `ping_text`     | you, by hand                   | `0` sends "something is waiting" without the line's text (default: the text) |
 | `auto_update`   | you, by hand                   | `0` turns off automatic updates (default on)             |
 
@@ -838,11 +840,49 @@ none of them gets in the way of the status lines: a job's line always comes firs
   Plugging in clears it. A PC without a battery never sees it.
 - **Ctrl+Alt+K hides it**: the shortcut hides the kitten and brings it back; it draws nothing
   while hidden. If another program already uses Ctrl+Alt+K, the kitten says so.
+- **Always send crash reports**: after a crash the kitten asks on its next start (its line,
+  and right-click > **Crash report waiting**: Show the report, Send it, Don't send). With this
+  row checked it sends without asking. See [Crash reports and usage counts](#crash-reports-and-usage-counts).
+- **Share usage counts**: off until checked. Once a day the kitten sends how often each command,
+  feature and the menu were used, as named counts only, never any text. Unchecking it deletes
+  the counts not yet sent.
 - **Your own message on the sign**: `kitten-assistant sign "Lakers 98 | Celtics 95"` scrolls
   each piece (split at ` | `) in its own color, busy or napping, with or without Now playing,
   until `sign off`. `--for 10m` takes it down on its own; `sign` alone prints what is up. The
   message lives in `sign.txt` next to the status file, and the local endpoint has `/sign`.
   ON AIR comes first, then a message, then the song.
+
+### Crash reports and usage counts
+
+- **A crash**: the kitten saves `reports\crash-<time>.txt` next to the exe, then closes. On its next
+  start its line asks about it, and right-click > **Crash report waiting** offers:
+  - **Show the report**: opens exactly what would be sent in Notepad.
+  - **Send it**: sends it now.
+  - **Don't send**: deletes it.
+  - **Always send crash reports**: sends this one and every later one without asking.
+- **What a report holds**: the crash line and where it happened, the version, Windows 10 or 11, a
+  backtrace and the last 400 lines of `%TEMP%\kitten-assistant.log`. Before anything is sent, the
+  kitten replaces anything that looks like a credential with `[secret]`:
+  - GitHub tokens and other keys;
+  - `Authorization` and `Bearer` values, and `password=` style values;
+  - private-key blocks;
+  - a link's `?query`, and the secret part of a private calendar link or a webhook link.
+
+  Paths and names stay, so the bug can be found.
+- **Usage counts** (**Share usage counts**, off by default): the kitten keeps one line per use in
+  `reports\usage.txt` and sends the totals once a day. The counters:
+  - `start`, `crash.restart`, `menu.open`, `pet`, `focus.session`, `update.applied`;
+  - `cmd.say`, `cmd.idle`, `cmd.do`, `cmd.wrap`, `cmd.watch`, `cmd.timer`, `cmd.sign`, `cmd.snapshot`;
+  - one `feature.<name>` per day for each feature that is on: `on-top`, `stream`, `capture`,
+    `now-playing`, `on-air`, `twitch`, `quiet`, `battery`, `hotkey`, `reminders`, `calendar`, `ping`.
+
+  Never any text. Unchecking the row deletes the counts not yet sent.
+- **Where reports go**: submit.hails.app. They are signed with a key made for your install the
+  first time something is sent: `reports\key.dpapi`, encrypted for your Windows account. No key
+  is in the exe. Results go to the log (`crash report sent: receipt ...`, or why it failed); a
+  report that could not be sent stays and is asked about again on the next start.
+- **Dev builds**: a build without a build number (a plain `cargo build`) never writes or sends
+  anything.
 
 ## 12. Snapshots
 

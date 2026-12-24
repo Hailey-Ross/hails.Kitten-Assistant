@@ -16,6 +16,7 @@ mod listen;
 mod menu;
 mod obs;
 mod ping;
+mod report;
 mod scene;
 mod sessions;
 mod stream;
@@ -100,7 +101,7 @@ snapshot options:
   --nap stats      the PC stats screen; --nap music adds the LED sign with a made-up song
   --sign TEXT      the LED sign with that message; --onair the headset and ON AIR
   --battery N      the low battery screen at N percent
-  --menu PAGE      render the right-click menu: main, board, monitor, color, size, stream or extras
+  --menu PAGE      render the right-click menu: main, board, crash, monitor, color, size, stream or extras
   --hover N        with --menu, highlight row N (or coat N on the color page), 0 for the first";
 
 #[derive(Default)]
@@ -505,7 +506,13 @@ fn log(msg: &str) {
 }
 
 fn main() {
-    std::panic::set_hook(Box::new(|info| log(&format!("panic: {info}"))));
+    std::panic::set_hook(Box::new(|info| {
+        log(&format!("panic: {info}"));
+        // a crash file for the next start to offer (protocol v2): the message and where
+        let p = info.payload();
+        let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panic".into());
+        report::crashed(&msg, &info.location().map_or(String::new(), |l| l.to_string()), &log_path());
+    }));
     // commands other programs hook into never show a message box (it would block a script until someone clicks):
     // they print the error and exit with 1
     let hook = std::env::args().skip(1).take_while(|a| a != "--").any(|a| matches!(a.as_str(), "do" | "wrap" | "sessions" | "watch" | "timer" | "history" | "sign" | "ping" | "twitch" | "--json"));
@@ -531,6 +538,11 @@ fn main() {
         }
         r
     };
+    // usage counts (only while "Share usage counts" is on)
+    report::count(&format!("cmd.{}", o.cmd));
+    if o.cmd == "timer" && o.arg.as_deref().is_some_and(|a| a.trim_start().to_ascii_lowercase().starts_with("focus")) {
+        report::count("focus.session");
+    }
     let result = match o.cmd.as_str() {
         "run" => win::run(&o, status.clone()),
         "say" => write(&o.arg.clone().unwrap_or_default()),
@@ -880,6 +892,9 @@ fn menu_snapshot(o: &Opts, page: &str, out: &str, sc: f32) -> Result<(), String>
         quiet: true,
         hotkey: true,
         battery: true,
+        crash: page == "crash",
+        crash_always: false,
+        usage: false,
         lines: [
             ("save-editor", "Question: keep the old save format?", scene::Mood::Question, "4 min", true),
             ("web-app", "Testing: end-to-end, run 3 of 5", scene::Mood::Testing, "12 min", false),
@@ -893,6 +908,7 @@ fn menu_snapshot(o: &Opts, page: &str, out: &str, sc: f32) -> Result<(), String>
     let mut m = menu::Menu::new(info, sc).ok_or("menu")?;
     let opens = match page {
         "board" => Some(0),
+        "crash" => Some(0),
         "monitor" => Some(2),
         "color" => Some(3),
         "size" => Some(4),
@@ -1617,9 +1633,14 @@ mod win {
         battery_said: u8,
         /// the focus session's phase the line shows (round and work or break)
         focus_phase: Option<(u32, bool)>,
+        /// the day (unix days) the features that are on were last counted (usage counts)
+        usage_day: u64,
     }
 
     /// The reminders: their setting, how often by default (minutes), the line and what the kitten does.
+    /// The kitten's own line asking about a crash report.
+    const CRASH_LINE: &str = "crash report";
+
     const REMINDERS: [(&str, u32, &str, brain::Event); 2] = [
         ("remind_stretch", 50, "Break: stand up and stretch", brain::Event::Stretch),
         ("remind_water", 60, "Break: drink some water", brain::Event::Sip),
@@ -1716,7 +1737,58 @@ mod win {
             self.extras(&lines, top.as_ref(), t);
             sessions::sweep(&self.status, sessions::now());
             self.helpers(t);
+            self.usage_daily();
             self.pace();
+        }
+
+        /// Usage counts: once a day, a count for each feature that is on, and the counts sent when due.
+        fn usage_daily(&mut self) {
+            let day = (sessions::now() / 86_400.0) as u64;
+            if day == self.usage_day {
+                return;
+            }
+            let first = self.usage_day == 0;
+            self.usage_day = day;
+            if setting("usage").as_deref() != Some("1") {
+                return;
+            }
+            if first {
+                report::count("start");
+            }
+            let on = |k: &str| setting(k).as_deref() == Some("1");
+            let set = |k: &str| setting(k).is_some_and(|v| !v.is_empty());
+            for (name, yes) in [
+                ("feature.on-top", topmost()),
+                ("feature.stream", on("stream")),
+                ("feature.capture", capturable()),
+                ("feature.now-playing", on("now_playing")),
+                ("feature.on-air", on("on_air")),
+                ("feature.twitch", set("twitch")),
+                ("feature.quiet", on("quiet")),
+                ("feature.battery", on("battery")),
+                ("feature.hotkey", on("hotkey")),
+                ("feature.reminders", REMINDERS.iter().any(|r| reminder_minutes(r.0).is_some())),
+                ("feature.calendar", set("calendar")),
+                ("feature.ping", set("ping")),
+            ] {
+                if yes {
+                    report::count(name);
+                }
+            }
+            report::send_usage_if_due();
+        }
+
+        /// A crash file from the last run: sent at once with "Always send crash reports", else asked about on the
+        /// kitten's line (right-click > Crash report).
+        fn crash_report_waiting(&mut self) {
+            let Some(f) = report::pending() else { return };
+            report::count("crash.restart");
+            if setting("crash_reports").as_deref() == Some("always") {
+                report::send_crash_later(f);
+                return;
+            }
+            let opts = LineOpts { attention: true, ..Default::default() };
+            let _ = say_line(&self.status, Some(CRASH_LINE), "Question: the kitten crashed last time. Send the report? Right-click > Crash report", &opts);
         }
 
         /// Nobody can see the kitten: the displays are off or the PC is locked, and no browser source is watching.
@@ -1915,6 +1987,7 @@ mod win {
                     twitch::Chat::Pet(_) if t - self.chat_at.1 >= 8.0 => {
                         self.chat_at.1 = t;
                         self.scene.pet(t);
+                        report::count("pet");
                     }
                     twitch::Chat::Cheer(name) if t - self.chat_at.1 >= 8.0 => {
                         self.chat_at.1 = t;
@@ -2043,6 +2116,7 @@ mod win {
             self.stroke = (x, d, turns, since);
             if turns >= 2 {
                 self.scene.pet(t);
+                report::count("pet");
                 self.stroke = (x, d, 0, t);
             }
         }
@@ -2387,11 +2461,15 @@ mod win {
             quiet: setting("quiet").as_deref() == Some("1"),
             hotkey: setting("hotkey").as_deref() == Some("1"),
             battery: setting("battery").as_deref() == Some("1"),
+            crash: report::pending().is_some(),
+            crash_always: setting("crash_reports").as_deref() == Some("always"),
+            usage: setting("usage").as_deref() == Some("1"),
             lines: lines
                 .iter()
                 .map(|l| menu::BoardLine { name: l.name.clone(), text: l.text.clone(), mood: l.mood(), age: age_label(l.age), link: l.meta.open.is_some() })
                 .collect(),
         };
+        report::count("menu.open");
         let sc = dpi_scale();
         let Some(mut m) = menu::Menu::new(info, sc) else { return };
         if board {
@@ -2693,6 +2771,52 @@ mod win {
                 let on = setting("quiet").as_deref() != Some("1");
                 save_setting("quiet", if on { "1" } else { "0" });
             }
+            menu::Action::CrashShow => {
+                if let Some(f) = report::pending() {
+                    match report::preview(&f) {
+                        Ok(p) => open_target(&p.to_string_lossy()),
+                        Err(e) => log(&format!("crash report: {e}")),
+                    }
+                }
+            }
+            menu::Action::CrashSend => {
+                if let Some(f) = report::pending() {
+                    report::send_crash_later(f);
+                }
+                with_app(|a| {
+                    let _ = sessions::idle(&a.status, CRASH_LINE);
+                });
+            }
+            menu::Action::CrashSkip => {
+                if let Some(f) = report::pending() {
+                    report::done(&f);
+                }
+                with_app(|a| {
+                    let _ = sessions::idle(&a.status, CRASH_LINE);
+                });
+            }
+            menu::Action::CrashAlways => {
+                let on = setting("crash_reports").as_deref() != Some("always");
+                save_setting("crash_reports", if on { "always" } else { "ask" });
+                if on {
+                    if let Some(f) = report::pending() {
+                        report::send_crash_later(f);
+                        with_app(|a| {
+                            let _ = sessions::idle(&a.status, CRASH_LINE);
+                        });
+                    }
+                }
+            }
+            menu::Action::Usage => {
+                let on = setting("usage").as_deref() != Some("1");
+                save_setting("usage", if on { "1" } else { "0" });
+                if !on {
+                    // counts made so far are never sent once sharing is off
+                    if let Some(d) = report::dir() {
+                        let _ = std::fs::remove_file(d.join("usage.txt"));
+                    }
+                }
+            }
             menu::Action::Battery => {
                 let on = setting("battery").as_deref() != Some("1");
                 save_setting("battery", if on { "1" } else { "0" });
@@ -2916,7 +3040,10 @@ mod win {
                             "yawn" => a.scene.brain.force(brain::Event::Yawn, t),
                             "look" => a.scene.brain.force(brain::Event::LookAround, t),
                             "wave" => a.scene.wave(t, text),
-                            "pet" => a.scene.pet(t),
+                            "pet" => {
+                                a.scene.pet(t);
+                                report::count("pet");
+                            }
                             _ => a.scene.cheer_now(t, text),
                         }
                     });
@@ -3008,6 +3135,7 @@ mod win {
         unsafe { CloseHandle(MUTEX.swap(0, std::sync::atomic::Ordering::SeqCst) as HANDLE) };
         match std::process::Command::new(&exe).args(std::env::args_os().skip(1)).spawn() {
             Ok(_) => unsafe {
+                report::count("update.applied");
                 DestroyWindow(hwnd);
             },
             Err(e) => log(&format!("update: could not start the new exe: {e}")),
@@ -3162,6 +3290,7 @@ mod win {
                 hidden: false,
                 battery_said: 0,
                 focus_phase: None,
+                usage_day: 0,
             };
             if setting("history").as_deref() == Some("1") {
                 history::trim(&history::path(&app.status), sessions::now());
@@ -3180,6 +3309,7 @@ mod win {
             media::set(setting("now_playing").as_deref() == Some("1"));
             app.poll();
             app.frame();
+            app.crash_report_waiting();
             APP.with(|a| *a.borrow_mut() = Some(app));
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             SetTimer(hwnd, POLL, 2000, None);

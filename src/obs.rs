@@ -208,7 +208,7 @@ impl Ws {
 }
 
 /// The raw value of the first `"key":` in a JSON text (a number, true / false, or a string with its quotes).
-fn field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     let pat = format!("\"{key}\"");
     let at = json.find(&pat)? + pat.len();
     let rest = json[at..].trim_start().strip_prefix(':')?.trim_start();
@@ -229,7 +229,7 @@ fn field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// A string field, unescaped.
-fn string(json: &str, key: &str) -> Option<String> {
+pub(crate) fn string(json: &str, key: &str) -> Option<String> {
     let raw = field(json, key)?.strip_prefix('"')?.strip_suffix('"')?;
     let mut out = String::new();
     let mut chars = raw.chars();
@@ -251,7 +251,7 @@ fn string(json: &str, key: &str) -> Option<String> {
     Some(out)
 }
 
-fn base64(data: &[u8]) -> String {
+pub(crate) fn base64(data: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut s = String::new();
     for c in data.chunks(3) {
@@ -263,7 +263,7 @@ fn base64(data: &[u8]) -> String {
     s
 }
 
-fn sha256(data: &[u8]) -> [u8; 32] {
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
         0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
