@@ -10,6 +10,7 @@
 //! - Logs stay verbose: only credentials and secrets are scrubbed, by value, across the whole report.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SERVER: &str = "https://submit.hails.app";
@@ -80,9 +81,15 @@ fn pending_in(d: &Path) -> Option<PathBuf> {
 /// What a crash file would send: (summary, log), both scrubbed.
 pub fn crash_report(file: &Path) -> Result<(String, String), String> {
     let raw = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let log = clean_log(&scrub(&raw));
+    let log = clean_log(&scrub(&drop_status_text(&raw)));
     let first = log.lines().find_map(|l| l.strip_prefix("summary: ")).unwrap_or("panic");
     Ok((summary(first), log))
+}
+
+/// Versions up to 0.1.1h logged the text of a status line passed without `say`; a log can still hold such lines.
+fn drop_status_text(log: &str) -> String {
+    let line = |l: &str| if l.starts_with("no command `") { "(a status line passed without `say`)".to_string() } else { l.to_string() };
+    log.lines().map(line).collect::<Vec<_>>().join("\n") + if log.ends_with('\n') { "\n" } else { "" }
 }
 
 /// The scrubbed report written next to the crash file, for "Show the report".
@@ -137,6 +144,7 @@ fn scrub_line(line: &str) -> String {
             return format!("{}{}[secret]", scrub_line(&line[..i]), &line[i..i + key.len()]);
         }
     }
+    let line = scrub_quoted(line);
     let mut out = String::with_capacity(line.len());
     let mut word = String::new();
     for c in line.chars() {
@@ -149,7 +157,62 @@ fn scrub_line(line: &str) -> String {
         }
     }
     out.push_str(&scrub_word(&word));
+    // a link's `?token=...` is taken twice: as a value, then as the link's query
+    out.replace("[secret][secret]", "[secret]")
+}
+
+/// `password="..."`, `password: ...`, `password = ...` and `"password":"..."` (escaped quotes too): the value goes, up
+/// to its closing quote, or to the next space without one. `key=...` without quotes is `scrub_word`'s part.
+fn scrub_quoted(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find([':', '=']) {
+        let (before, after) = (&rest[..at], &rest[at + 1..]);
+        out.push_str(&rest[..=at]);
+        rest = after;
+        let name = before.trim_end().trim_end_matches(['"', '\'', '\\']);
+        let name = &name[name.rfind(|c: char| !(c.is_ascii_alphanumeric() || "_-".contains(c))).map_or(0, |i| i + name[i..].chars().next().map_or(1, char::len_utf8))..];
+        let value = after.trim_start();
+        let open = value.trim_start_matches('\\');
+        let escaped = open.len() < value.len();
+        let quote = open.chars().next().filter(|c| "\"'".contains(*c));
+        let len = match quote {
+            Some(q) if secret_name(name) => {
+                let text = &open[1..];
+                let mut skip = false;
+                text.find(|c: char| {
+                    if skip {
+                        skip = false;
+                        return false;
+                    }
+                    if c == '\\' && !escaped {
+                        skip = true;
+                        return false;
+                    }
+                    c == q || (escaped && c == '\\')
+                })
+                .unwrap_or(text.len())
+            }
+            // `token::name` is a Rust path and `token == x` a comparison, not a value
+            None if plain_secret_name(name) && !value.starts_with([':', '=']) => value.find(char::is_whitespace).unwrap_or(value.len()),
+            _ => continue,
+        };
+        if len == 0 {
+            continue;
+        }
+        let from = after.len() - open.len() + quote.map_or(0, |_| 1);
+        out.push_str(&after[..from]);
+        out.push_str("[secret]");
+        rest = &after[from + len..];
+    }
+    out.push_str(rest);
     out
+}
+
+/// Names that hold a secret even in plain `name: value` text, where `key:` or `pin:` is often just a word.
+fn plain_secret_name(k: &str) -> bool {
+    let k = k.to_ascii_lowercase();
+    ["token", "secret", "password", "passwd", "apikey", "api_key", "api-key"].iter().any(|n| k.ends_with(n))
 }
 
 /// Characters of one "word": a token, a URL, a path piece.
@@ -171,7 +234,8 @@ fn scrub_word(w: &str) -> String {
             return format!("{k}=[secret]");
         }
     }
-    if looks_secret(w) {
+    // a signed web token (JWT): dotted base64 that starts with `{"`
+    if looks_secret(w) || (w.starts_with("eyJ") && w.len() >= 24 && w.contains('.')) {
         return "[secret]".into();
     }
     w.to_string()
@@ -507,12 +571,31 @@ fn send_crash_to(server: &str, key_file: &Path, file: &Path) -> Result<String, S
     Ok(receipt)
 }
 
-/// Send a crash file on a thread of its own, logging what happened.
+/// A crash report is on its way.
+static SENDING: AtomicBool = AtomicBool::new(false);
+
+/// A crash report is being sent right now: the menu doesn't offer it meanwhile.
+pub fn sending() -> bool {
+    SENDING.load(Ordering::SeqCst)
+}
+
+/// Send a crash file on a thread of its own, logging what happened. One at a time: a second click on "Send it"
+/// while the first is on its way does nothing.
 pub fn send_crash_later(file: PathBuf) {
-    std::thread::spawn(move || match send_crash(&file) {
-        Ok(r) => crate::log(&format!("crash report sent: receipt {r}")),
-        Err(e) => crate::log(&format!("crash report: {e}")),
+    if SENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let sent = std::thread::Builder::new().name("crash report".into()).spawn(move || {
+        match send_crash(&file) {
+            Ok(r) => crate::log(&format!("crash report sent: receipt {r}")),
+            Err(e) => crate::log(&format!("crash report: {e}")),
+        }
+        SENDING.store(false, Ordering::SeqCst);
     });
+    if let Err(e) = sent {
+        SENDING.store(false, Ordering::SeqCst);
+        crate::log(&format!("crash report: {e}"));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -546,6 +629,31 @@ fn count_in(file: &Path, name: &str) {
     }
 }
 
+/// True the first time it is asked on `day` (Unix days), kept in `usage-day.txt` so a restart doesn't count the
+/// features that are on again.
+pub fn new_day(day: u64) -> bool {
+    !crate::update::is_dev_build() && dir().is_some_and(|d| new_day_in(&d.join("usage-day.txt"), day))
+}
+
+fn new_day_in(file: &Path, day: u64) -> bool {
+    if std::fs::read_to_string(file).is_ok_and(|s| s.trim() == day.to_string()) {
+        return false;
+    }
+    if let Some(d) = file.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(file, day.to_string());
+    true
+}
+
+/// Sharing was turned off: the counts made so far are never sent.
+pub fn forget_usage() {
+    if let Some(d) = dir() {
+        let _ = std::fs::remove_file(d.join("usage.txt"));
+        let _ = std::fs::remove_file(d.join("usage-day.txt"));
+    }
+}
+
 /// (from, counts in rising name order) from a usage file.
 fn tally(text: &str) -> (Option<u64>, Vec<(String, u64)>) {
     let mut from = None;
@@ -575,19 +683,31 @@ pub fn send_usage_if_due() {
     let Ok(text) = std::fs::read_to_string(&f) else { return };
     let (from, counts) = tally(&text);
     let Some(from) = from else { return };
-    if counts.is_empty() || unix() < from + 86_400 {
+    // a day, less an hour: the check comes once a day, and one a few seconds early would wait for the next day's
+    if counts.is_empty() || unix() < from + 23 * 3600 {
         return;
     }
-    std::thread::spawn(move || match send_usage_to(SERVER, &key, &f, from, &counts) {
+    let sent = std::thread::Builder::new().name("usage counts".into()).spawn(move || match send_usage_to(SERVER, &key, &f, from, &counts, text.len()) {
         Ok(r) => crate::log(&format!("usage counts sent: receipt {r}")),
         Err(e) => crate::log(&format!("usage counts: {e}")),
     });
+    if let Err(e) = sent {
+        crate::log(&format!("usage counts: {e}"));
+    }
 }
 
-fn send_usage_to(server: &str, key_file: &Path, file: &Path, from: u64, counts: &[(String, u64)]) -> Result<String, String> {
+/// `read` is how much of the file the counts came from.
+fn send_usage_to(server: &str, key_file: &Path, file: &Path, from: u64, counts: &[(String, u64)], read: usize) -> Result<String, String> {
     let receipt = submit(server, key_file, "usage", |created| Ok(usage_body(from, created, counts)))?;
-    let _ = std::fs::write(file, format!("from={}\n", unix()));
+    start_over(file, read);
     Ok(receipt)
+}
+
+/// The first `read` bytes were sent: what was counted meanwhile stays. No file (sharing was turned off) stays none.
+fn start_over(file: &Path, read: usize) {
+    if let Ok(text) = std::fs::read_to_string(file) {
+        let _ = std::fs::write(file, format!("from={}\n{}", unix(), text.get(read..).unwrap_or("")));
+    }
 }
 
 #[cfg(test)]
@@ -620,6 +740,72 @@ mod tests {
         assert!(!s.contains("MHcCAQ") && !s.contains("PRIVATE KEY"), "{s}");
         assert!(s.contains("password=[secret] api_key=[secret]"), "{s}");
         assert!(s.contains("panicked at src/scene.rs:120:5"), "{s}");
+    }
+
+    #[test]
+    fn scrub_takes_quoted_secrets() {
+        for (raw, want) in [
+            (r#"password="hunter2" next"#, r#"password="[secret]" next"#),
+            (r#"password = 'hunter two', next"#, r#"password = '[secret]', next"#),
+            (r#"{"token":"abc","n":1}"#, r#"{"token":"[secret]","n":1}"#),
+            (r#"{\"token\":\"abc\",\"n\":1}"#, r#"{\"token\":\"[secret]\",\"n\":1}"#),
+            (r#"secret="a\"b" next"#, r#"secret="[secret]" next"#),
+            ("Password: hunter2 next", "Password: [secret] next"),
+            ("password=hunter2 next", "password=[secret] next"),
+            ("password=hunter!two next", "password=[secret] next"),
+            ("password = hunter2 next", "password = [secret] next"),
+            ("password=hunter,two next", "password=[secret] next"),
+            ("https://h.example/feed?token=a!b next", "https://h.example/feed?[secret] next"),
+            ("password=\"caf\u{e9} \u{b7}\" \u{b7}", "password=\"[secret]\" \u{b7}"),
+            ("\u{b7}password: x", "\u{b7}password: [secret]"),
+            ("t eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln", "t [secret]"),
+        ] {
+            assert_eq!(scrub(raw), want);
+            assert_eq!(scrub(want), want, "scrubbing twice changes nothing");
+        }
+        // ordinary log and backtrace lines stay
+        for keep in [
+            "  12: kitten_assistant::token::parse at src/scene.rs:120:5",
+            "reports: made this install's key, id 0a1b",
+            "the menu key: Escape",
+            "left: token == other",
+            r#"title="My song" at C:\Users\User\x.txt: denied"#,
+            "password:",
+            "password=\"\"",
+        ] {
+            assert_eq!(scrub(keep), keep);
+        }
+    }
+
+    #[test]
+    fn a_report_leaves_out_status_text_an_older_version_logged() {
+        let d = scratch("status-text");
+        let f = d.join("crash-1.txt");
+        std::fs::write(&f, crash_text("boom", "src/main.rs:1:2", "0: main", "before\nno command `Private words`: taken as say \"Private words\"\nafter")).unwrap();
+        let (_, log) = crash_report(&f).unwrap();
+        assert!(!log.contains("Private") && log.contains("before\n(a status line passed without `say`)\nafter"), "{log}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn features_count_once_a_day_and_counts_made_while_sending_stay() {
+        let d = scratch("day");
+        let day = d.join("usage-day.txt");
+        assert!(new_day_in(&day, 20_000));
+        assert!(!new_day_in(&day, 20_000), "a restart on the same day");
+        assert!(new_day_in(&day, 20_001));
+        let f = d.join("usage.txt");
+        count_in(&f, "pet");
+        let read = std::fs::read_to_string(&f).unwrap().len();
+        count_in(&f, "cmd.say");
+        start_over(&f, read);
+        let (from, counts) = tally(&std::fs::read_to_string(&f).unwrap());
+        assert!(from.is_some());
+        assert_eq!(counts, vec![("cmd.say".into(), 1)]);
+        std::fs::remove_file(&f).unwrap();
+        start_over(&f, read);
+        assert!(!f.exists(), "sharing was turned off meanwhile");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

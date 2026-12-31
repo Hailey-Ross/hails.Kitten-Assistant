@@ -181,8 +181,8 @@ kitten-assistant help                 print the command summary (also --help, -h
   `kitten-assistant "Building"` works like `kitten-assistant say "Building"` and never opens a
   message box, so a script waiting on the call does not get stuck. A status that is exactly one
   command word (`say`, `idle`, `status`, `sessions`, `do`, `wrap`, `watch`, `timer`, `history`,
-  `calendar`, `quit`, `snapshot`, `update`, `version`, `help`) runs that command instead, so use
-  `say` for those.
+  `calendar`, `sign`, `ping`, `twitch`, `quit`, `snapshot`, `update`, `version`, `help`) runs that
+  command instead, so use `say` for those.
 
 - **`status` prints the line the kitten shows**, read the same way the kitten reads it (the
   first line, trimmed), or `idle` when the file is empty, missing or says `idle`. It works with
@@ -236,7 +236,7 @@ kitten-assistant help                 print the command summary (also --help, -h
 |-----------------|----------------|-----------------------------------------------------------------|
 | `--status FILE` | run, say, idle | the status file (see [section 5](#5-choosing-a-status-file))    |
 | `--session NAME`| say, idle, wrap | this program's own status line (see [section 5](#5-choosing-a-status-file)); also `KITTEN_SESSION`; `wrap` defaults to `wrap PROGRAM` |
-| `--for TIME`    | say            | the line clears itself after TIME: `90` (seconds), `30s`, `5m`, `1h`, `1h30m` |
+| `--for TIME`    | say, sign      | the line (or the sign's message) clears itself after TIME: `90` (seconds), `30s`, `5m`, `1h`, `1h30m` |
 | `--progress P`  | say, snapshot  | a progress bar in the bubble, and P after the timer: `3/10`, `45%` or `0.45` |
 | `--line TEXT`   | wrap           | the line while the program runs (default `Running: PROGRAM ARGS`); its first word picks the mood |
 | `--json`        | status, history | print JSON instead of text (see [Hooking other programs in](#hooking-other-programs-in)) |
@@ -445,6 +445,7 @@ its output on the screen (`| Out-Null` would hide it); `$LASTEXITCODE` holds the
 | `refill`      | finds the mug empty, puts the kettle on, pours, sips |
 | `stretch`, `yawn` | a stretch, a yawn |
 | `look`        | looks around |
+| `pet`         | purrs, as when you stroke its head |
 | `wave [TEXT]` | the hello wave, with TEXT in the bubble (default: the usual hello) |
 | `cheer [TEXT]`| a cheer with a green tick, TEXT on the screen and in the bubble (default `yay!`) |
 
@@ -839,7 +840,7 @@ none of them gets in the way of the status lines: a job's line always comes firs
   a nearly empty battery and a line asks for the charger. At 10% it asks again with a hop.
   Plugging in clears it. A PC without a battery never sees it.
 - **Ctrl+Alt+K hides it**: the shortcut hides the kitten and brings it back; it draws nothing
-  while hidden. If another program already uses Ctrl+Alt+K, the kitten says so.
+  while hidden, unless a browser source is showing it. If another program already uses Ctrl+Alt+K, the kitten says so.
 - **Always send crash reports**: after a crash the kitten asks on its next start (its line,
   and right-click > **Crash report waiting**: Show the report, Send it, Don't send). With this
   row checked it sends without asking. See [Crash reports and usage counts](#crash-reports-and-usage-counts).
@@ -864,11 +865,12 @@ none of them gets in the way of the status lines: a job's line always comes firs
   backtrace and the last 400 lines of `%TEMP%\kitten-assistant.log`. Before anything is sent, the
   kitten replaces anything that looks like a credential with `[secret]`:
   - GitHub tokens and other keys;
-  - `Authorization` and `Bearer` values, and `password=` style values;
+  - `Authorization` and `Bearer` values, and `password=...`, `password: ...` and `"password":"..."`
+    style values;
   - private-key blocks;
   - a link's `?query`, and the secret part of a private calendar link or a webhook link.
 
-  Paths and names stay, so the bug can be found.
+  Paths and names stay, so the bug can be found. The text of your status lines is not logged.
 - **Usage counts** (**Share usage counts**, off by default): the kitten keeps one line per use in
   `reports\usage.txt` and sends the totals once a day. The counters:
   - `start`, `crash.restart`, `menu.open`, `pet`, `focus.session`, `update.applied`;

@@ -3,14 +3,14 @@
 //! `!cheer` cheers for the chatter, and the first time it sees someone each day it waves hello.
 //!
 //! One thread keeps one connection to Twitch's chat server, answering its keep-alive pings; it reconnects after 15
-//! seconds when the connection drops, and moves to another channel when `twitch=` in the ini changes. What it
-//! hears waits in a queue the kitten's window empties on its next poll.
+//! seconds when the connection drops or goes silent (after sleep, say), and moves to another channel when `twitch=`
+//! in the ini changes. What it hears waits in a queue the kitten's window empties on its next poll.
 
 use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What chat asked of the kitten.
 #[derive(Debug, PartialEq)]
@@ -77,20 +77,38 @@ fn listen(chan: &str, seen: &mut Seen) -> Result<(), String> {
     write!(s, "CAP REQ :twitch.tv/tags twitch.tv/commands\r\nNICK {nick}\r\nJOIN #{chan}\r\n").map_err(|e| e.to_string())?;
     let mut r = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
     let mut line = String::new();
+    // when Twitch was last heard, whether it was asked for a sign of life since, and when the setting was last read
+    let (mut heard, mut asked, mut looked) = (Instant::now(), false, Instant::now());
     loop {
-        line.clear();
+        // still the channel the kitten follows? Asked on a clock, so a busy chat can't put it off
+        if looked.elapsed() >= Duration::from_secs(5) {
+            looked = Instant::now();
+            if crate::win::setting("twitch").as_deref().and_then(channel).as_deref() != Some(chan) {
+                // what the old channel asked for is not for the new one
+                if let Ok(mut q) = QUEUE.lock() {
+                    q.clear();
+                }
+                return Ok(());
+            }
+        }
         match r.read_line(&mut line) {
             Ok(0) => return Err("Twitch closed the connection".into()),
             Ok(_) => {}
+            // nothing for 5 seconds: a part of a line already read stays in `line`
             Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                // a quiet chat: is it still the channel the kitten follows?
-                if crate::win::setting("twitch").as_deref().and_then(channel).as_deref() != Some(chan) {
-                    return Ok(());
+                match quiet(heard.elapsed(), asked) {
+                    Quiet::Fine => {}
+                    Quiet::Ask => {
+                        asked = true;
+                        write!(s, "PING :kitten\r\n").map_err(|e| e.to_string())?;
+                    }
+                    Quiet::Dead => return Err("no answer from Twitch, connecting again".into()),
                 }
                 continue;
             }
             Err(e) => return Err(e.to_string()),
         }
+        (heard, asked) = (Instant::now(), false);
         let l = line.trim_end();
         if let Some(rest) = l.strip_prefix("PING") {
             write!(s, "PONG{rest}\r\n").map_err(|e| e.to_string())?;
@@ -103,6 +121,26 @@ fn listen(chan: &str, seen: &mut Seen) -> Result<(), String> {
                 }
             }
         }
+        line.clear();
+    }
+}
+
+/// What a silence of this length means.
+#[derive(Debug, PartialEq)]
+enum Quiet {
+    Fine,
+    Ask,
+    Dead,
+}
+
+/// After sleep or a network drop the connection can be dead without Windows saying so: two silent minutes and the
+/// kitten asks Twitch for an answer (it always gives one), another half without it and the connection is dead.
+fn quiet(silent: Duration, asked: bool) -> Quiet {
+    match silent.as_secs() {
+        0..120 => Quiet::Fine,
+        120..150 if asked => Quiet::Fine,
+        120..150 => Quiet::Ask,
+        _ => Quiet::Dead,
     }
 }
 
@@ -141,6 +179,17 @@ fn parse(line: &str, seen: &mut Seen) -> Option<Chat> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_silent_connection_is_asked_then_given_up() {
+        let s = Duration::from_secs;
+        assert_eq!(quiet(s(119), false), Quiet::Fine);
+        assert_eq!(quiet(s(121), false), Quiet::Ask);
+        assert_eq!(quiet(s(126), true), Quiet::Fine);
+        assert_eq!(quiet(s(151), true), Quiet::Dead);
+        // hours asleep: no need to ask
+        assert_eq!(quiet(s(30_000), false), Quiet::Dead);
+    }
 
     #[test]
     fn chat_lines_become_actions() {

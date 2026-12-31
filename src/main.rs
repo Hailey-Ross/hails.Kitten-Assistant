@@ -851,7 +851,8 @@ fn main() {
                 Some(a) => format!("{other} {a}"),
                 None => other.to_string(),
             };
-            log(&format!("no command `{other}`: taken as say \"{text}\""));
+            // the text itself stays out of the log: a crash report carries the log's end
+            log("a status line passed without `say`");
             write(&text)
         }
     };
@@ -1627,12 +1628,16 @@ mod win {
         stroke: (f32, i8, u32, f64),
         /// when chat last made the kitten wave, and when it last petted or cheered
         chat_at: (f64, f64),
-        /// hidden with Ctrl+Alt+K: no frames until it comes back
+        /// hidden with Ctrl+Alt+K: no frames until it comes back (unless a browser source is watching)
         hidden: bool,
-        /// the battery heads-up already given at this percent step (20, then 10; 0 none)
+        /// the battery heads-up already given at this percent step (20, then 10; 0 none; 255 at the start, so a
+        /// line the last run left behind goes)
         battery_said: u8,
-        /// the focus session's phase the line shows (round and work or break)
-        focus_phase: Option<(u32, bool)>,
+        /// the focus session's phase the line shows (the session's start, round, and work or break)
+        focus_phase: Option<(i64, u32, bool)>,
+        /// a stretch, sip or yawn that goes with a line just written: it plays once the kitten shows that line (a
+        /// napping kitten would sleep through it)
+        next_act: Option<brain::Event>,
         /// the day (unix days) the features that are on were last counted (usage counts)
         usage_day: u64,
     }
@@ -1732,6 +1737,9 @@ mod win {
             rest.sort_by(|a, b| a.age.total_cmp(&b.age));
             self.scene.other_lines = rest.into_iter().map(|l| (l.name.clone(), l.text.clone())).collect();
             self.scene.set_status_mood(&status, t, age, top.as_ref().and_then(|l| l.meta.mood));
+            if let Some(e) = self.next_act.take() {
+                self.scene.brain.force(e, t);
+            }
             self.scene.auto_rotate(t);
             self.last_status = status;
             self.extras(&lines, top.as_ref(), t);
@@ -1755,6 +1763,14 @@ mod win {
             if first {
                 report::count("start");
             }
+            if report::new_day(day) {
+                self.usage_features();
+            }
+            report::send_usage_if_due();
+        }
+
+        /// A count for each feature that is on.
+        fn usage_features(&self) {
             let on = |k: &str| setting(k).as_deref() == Some("1");
             let set = |k: &str| setting(k).is_some_and(|v| !v.is_empty());
             for (name, yes) in [
@@ -1775,7 +1791,6 @@ mod win {
                     report::count(name);
                 }
             }
-            report::send_usage_if_due();
         }
 
         /// A crash file from the last run: sent at once with "Always send crash reports", else asked about on the
@@ -1791,9 +1806,10 @@ mod win {
             let _ = say_line(&self.status, Some(CRASH_LINE), "Question: the kitten crashed last time. Send the report? Right-click > Crash report", &opts);
         }
 
-        /// Nobody can see the kitten: the displays are off or the PC is locked, and no browser source is watching.
+        /// Nobody can see the kitten: it is hidden, the displays are off or the PC is locked, and no browser source is
+        /// watching.
         fn unseen(&self) -> bool {
-            self.hidden || ((self.screen_off || self.locked) && !stream::wanted())
+            (self.hidden || self.screen_off || self.locked) && !stream::wanted()
         }
 
         /// The frame rate: smooth enough while typing or while the LED sign plays, lighter while napping, and no
@@ -1851,7 +1867,9 @@ mod win {
                 .filter_map(|l| l.meta.until.map(|u| (l.name.clone(), (l.text.clone(), u))))
                 .collect();
             for (name, (text, until)) in std::mem::take(&mut self.timers) {
-                if !live.contains_key(&name) && now >= until - 3.0 {
+                // a focus session has its own words, at its end
+                let focus = name == "focus" && self.focus_phase.is_some();
+                if !focus && !live.contains_key(&name) && now >= until - 3.0 {
                     let words = if name == "meeting" { format!("{text}: starting now!") } else { format!("{text}: time's up!") };
                     self.scene.cheer_now(t, Some(&words));
                 }
@@ -1911,15 +1929,15 @@ mod win {
                 (None, true) => Some(scene::NapView::Stats { cpu: self.stats.cpu, ram: self.stats.ram }),
                 _ => None,
             };
-            self.reminders_and_meetings(t, now);
+            self.reminders_and_meetings(now);
             self.chat(t);
-            self.battery(t);
+            self.battery();
             self.focus(t, now);
         }
 
         /// Right-click > Extras > Battery heads-up: on battery at 20% or less, the screen shows a low battery and a line
         /// asks for the charger (again at 10%); plugged in, the line goes.
-        fn battery(&mut self, t: f64) {
+        fn battery(&mut self) {
             let low = (setting("battery").as_deref() == Some("1")).then(battery_low).flatten();
             self.scene.battery = low;
             let step = match low {
@@ -1936,7 +1954,7 @@ mod win {
                 let text = format!("Waiting: the charger, battery at {}%", low.unwrap_or(0));
                 let opts = LineOpts { attention: step == 10, ..Default::default() };
                 if say_line(&self.status, Some("battery"), &text, &opts).is_ok() {
-                    self.scene.brain.force(brain::Event::Yawn, t);
+                    self.next_act = Some(brain::Event::Yawn);
                 }
             }
             self.battery_said = step;
@@ -1960,15 +1978,17 @@ mod win {
                 self.scene.cheer_now(t, Some(&format!("Focus done: {} rounds!", f.rounds)));
                 return;
             };
-            if self.focus_phase == Some((round, work)) {
+            // the start is part of it: a session started again in the same round gets a fresh countdown
+            let phase = (f.start as i64, round, work);
+            if self.focus_phase == Some(phase) {
                 return;
             }
-            self.focus_phase = Some((round, work));
+            self.focus_phase = Some(phase);
             let opts = LineOpts { for_secs: Some(end - now), countdown: true, mood: Some(if work { scene::Mood::Busy } else { scene::Mood::Waiting }), ..Default::default() };
             let text = if work { format!("Focus {round} of {}", f.rounds) } else { "Break: stand up, stretch, drink some water".to_string() };
             let _ = say_line(&self.status, Some("focus"), &text, &opts);
             if !work {
-                self.scene.brain.force(brain::Event::Stretch, t);
+                self.next_act = Some(brain::Event::Stretch);
             }
         }
 
@@ -2020,7 +2040,7 @@ mod win {
         }
 
         /// The break reminders and the meeting countdown, on every poll.
-        fn reminders_and_meetings(&mut self, t: f64, now: f64) {
+        fn reminders_and_meetings(&mut self, now: f64) {
             // break reminders count time at the PC: five minutes away and the count starts over
             // a focus session has its own breaks: the reminders wait like time away
             let away = idle_secs() > 300.0 || setting("focus").and_then(|v| Focus::parse(&v)).is_some();
@@ -2038,7 +2058,7 @@ mod win {
                     self.reminded[i] = now;
                     let opts = LineOpts { for_secs: Some(300.0), mood: Some(scene::Mood::Waiting), attention: true, ..Default::default() };
                     match say_line(&self.status, Some("break"), text, &opts) {
-                        Ok(()) => self.scene.brain.force(*event, t),
+                        Ok(()) => self.next_act = Some(*event),
                         Err(e) => log(&format!("reminder: {e}")),
                     }
                 }
@@ -2461,7 +2481,7 @@ mod win {
             quiet: setting("quiet").as_deref() == Some("1"),
             hotkey: setting("hotkey").as_deref() == Some("1"),
             battery: setting("battery").as_deref() == Some("1"),
-            crash: report::pending().is_some(),
+            crash: !report::sending() && report::pending().is_some(),
             crash_always: setting("crash_reports").as_deref() == Some("always"),
             usage: setting("usage").as_deref() == Some("1"),
             lines: lines
@@ -2812,9 +2832,7 @@ mod win {
                 save_setting("usage", if on { "1" } else { "0" });
                 if !on {
                     // counts made so far are never sent once sharing is off
-                    if let Some(d) = report::dir() {
-                        let _ = std::fs::remove_file(d.join("usage.txt"));
-                    }
+                    report::forget_usage();
                 }
             }
             menu::Action::Battery => {
@@ -3288,8 +3306,9 @@ mod win {
                 stroke: (0.0, 0, 0, 0.0),
                 chat_at: (f64::NEG_INFINITY, f64::NEG_INFINITY),
                 hidden: false,
-                battery_said: 0,
+                battery_said: u8::MAX,
                 focus_phase: None,
+                next_act: None,
                 usage_day: 0,
             };
             if setting("history").as_deref() == Some("1") {
