@@ -213,7 +213,8 @@ kitten-assistant help                 print the command summary (also --help, -h
   message box. To turn automatic updates off, add the line `auto_update=0` to
   `kitten-assistant.ini` next to the exe. A plain `cargo build` has no build number and never
   updates itself (`update` tells you so). The exe's folder must be writable for
-  updates and settings. Update problems are written to `%TEMP%\kitten-assistant.log`.
+  updates and settings. When an update can't go in or doesn't start, the kitten keeps running as it
+  is and tries again at the next check. Update problems are written to `%TEMP%\kitten-assistant.log`.
 
 - `say` and `idle` only write the status file and exit at once. They work even if no kitten is
   running; the kitten picks the line up when it starts.

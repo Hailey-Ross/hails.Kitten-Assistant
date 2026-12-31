@@ -3028,7 +3028,7 @@ mod win {
                 0
             }
             WM_UPDATE_READY => {
-                apply_update(hwnd);
+                apply_update(hwnd, wp == 1);
                 0
             }
             WM_UPDATE_CHECK => {
@@ -3085,7 +3085,8 @@ mod win {
     }
 
     /// A staged update is ready (posted by the update thread): swap the exe, let go of the
-    /// one-kitten mutex and start the new exe with the same arguments, then close.
+    /// one-kitten mutex and start the new exe with the same arguments, then close. wParam 1: asked for from the menu,
+    /// so a failure is said, not only logged.
     const WM_UPDATE_READY: u32 = WM_APP + 1;
     /// `kitten-assistant update` asks the running kitten to check now.
     const WM_UPDATE_CHECK: u32 = WM_APP + 2;
@@ -3101,7 +3102,8 @@ mod win {
     const NO_BUILD_NUMBER: &str = "This is a dev build (build 0), so it does not update itself. Build it with tools\\build-local.ps1 to give it a build number.";
 
     /// Checks on a background thread: once now (`repeat` false), or 30 s after start and then
-    /// every 6 hours; posts WM_UPDATE_READY once a newer release is downloaded and verified.
+    /// every 6 hours; posts WM_UPDATE_READY once a newer release is downloaded and verified. It keeps checking after
+    /// that: an update that went in ends this kitten, one that failed is tried again.
     fn start_update_checks(hwnd: HWND, repeat: bool) {
         let at = hwnd as usize;
         let _ = std::thread::Builder::new().name("update".into()).spawn(move || {
@@ -3113,7 +3115,6 @@ mod win {
                     Ok(Some(tag)) => {
                         log(&format!("update {tag} downloaded and verified (running {})", update::label()));
                         unsafe { PostMessageW(at as HWND, WM_UPDATE_READY, 0, 0) };
-                        return;
                     }
                     Ok(None) => {}
                     Err(e) => log(&format!("update check: {e}")),
@@ -3137,7 +3138,7 @@ mod win {
         let _ = std::thread::Builder::new().name("update".into()).spawn(move || match update::check_and_stage() {
             Ok(Some(tag)) => {
                 log(&format!("update {tag} downloaded and verified (running {})", update::label()));
-                unsafe { PostMessageW(at as HWND, WM_UPDATE_READY, 0, 0) };
+                unsafe { PostMessageW(at as HWND, WM_UPDATE_READY, 1, 0) };
             }
             Ok(None) => {
                 log(&format!("update check: {} is up to date", update::label()));
@@ -3150,20 +3151,53 @@ mod win {
         });
     }
 
-    fn apply_update(hwnd: HWND) {
-        if let Err(e) = update::swap_in() {
+    fn apply_update(hwnd: HWND, from_menu: bool) {
+        use windows_sys::Win32::System::Diagnostics::Debug::{SetThreadErrorMode, SEM_FAILCRITICALERRORS};
+        let failed = |e: String| {
             log(&format!("update: {e}"));
+            if from_menu {
+                let _ = std::thread::Builder::new().name("update-msg".into()).spawn(move || message(&format!("Could not install the update: {e}")));
+            }
+        };
+        if let Err(e) = update::swap_in() {
+            failed(e);
             return;
         }
         let Ok(exe) = std::env::current_exe() else { return };
         unsafe { CloseHandle(MUTEX.swap(0, std::sync::atomic::Ordering::SeqCst) as HANDLE) };
-        match std::process::Command::new(&exe).args(std::env::args_os().skip(1)).spawn() {
+        // an exe Windows can't start is an error to handle here, not a box of Windows' own the kitten freezes behind
+        // (for this thread only: the new kitten doesn't inherit it)
+        let mut mode = 0;
+        unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mut mode) };
+        let started = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).spawn();
+        unsafe { SetThreadErrorMode(mode, null_mut()) };
+        match started {
             Ok(_) => unsafe {
                 report::count("update.applied");
                 DestroyWindow(hwnd);
             },
-            Err(e) => log(&format!("update: could not start the new exe: {e}")),
+            Err(e) => {
+                // still the one kitten, under its old name; unless another one started meanwhile
+                let back = update::swap_back().map_or_else(|b| format!("; {b}"), |()| String::new());
+                if !unsafe { take_mutex() } {
+                    log("update: another kitten started meanwhile, this one closes");
+                    unsafe { DestroyWindow(hwnd) };
+                }
+                failed(format!("could not start the new exe: {e}{back}"));
+            }
         }
+    }
+
+    /// Become the one kitten; false when another one already runs.
+    unsafe fn take_mutex() -> bool {
+        let name = wide("Local\\KittenAssistant");
+        let mutex = CreateMutexW(null(), 0, name.as_ptr());
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(mutex);
+            return false;
+        }
+        MUTEX.store(mutex as usize, std::sync::atomic::Ordering::SeqCst);
+        true
     }
 
     /// `kitten-assistant update`: the running kitten checks now; with none running, update the exe here.
@@ -3190,12 +3224,9 @@ mod win {
 
     pub fn run(o: &Opts, status: PathBuf) -> Result<(), String> {
         unsafe {
-            let name = wide("Local\\KittenAssistant");
-            let mutex = CreateMutexW(null(), 0, name.as_ptr());
-            if GetLastError() == ERROR_ALREADY_EXISTS {
+            if !take_mutex() {
                 return Ok(()); // one kitten is enough
             }
-            MUTEX.store(mutex as usize, std::sync::atomic::Ordering::SeqCst);
             update::clean_up();
             // Never compete with real work: the lowest scheduling priority, and Windows'
             // efficiency mode (EcoQoS: efficient cores, low clocks) for its few milliseconds a frame.

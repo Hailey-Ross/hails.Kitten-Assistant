@@ -165,15 +165,43 @@ pub fn check_and_stage() -> Result<Option<String>, String> {
 
 /// Put the staged exe in place of the running one (kept as .old until the next start).
 pub fn swap_in() -> Result<(), String> {
-    let exe = exe_path()?;
+    swap_in_at(&exe_path()?)
+}
+
+fn swap_in_at(exe: &Path) -> Result<(), String> {
     let old = exe.with_extension("exe.old");
     let _ = std::fs::remove_file(&old);
-    std::fs::rename(&exe, &old).map_err(|e| format!("could not move the running exe aside: {e}"))?;
-    if let Err(e) = std::fs::rename(staged(&exe), &exe) {
-        let _ = std::fs::rename(&old, &exe);
-        return Err(format!("could not put the update in place: {e}"));
+    rename(exe, &old).map_err(|e| format!("could not move the running exe aside: {e}"))?;
+    if let Err(e) = rename(&staged(exe), exe) {
+        let back = rename(&old, exe).map_or_else(|b| format!("; the running exe is now {}: {b}", old.display()), |()| String::new());
+        return Err(format!("could not put the update in place: {e}{back}"));
     }
     Ok(())
+}
+
+/// The update was put in place but does not start: the running exe goes back to its name.
+pub fn swap_back() -> Result<(), String> {
+    swap_back_at(&exe_path()?)
+}
+
+fn swap_back_at(exe: &Path) -> Result<(), String> {
+    rename(exe, &staged(exe)).map_err(|e| format!("could not take the update out again: {e}"))?;
+    rename(&exe.with_extension("exe.old"), exe).map_err(|e| format!("could not put the running exe back: {e}"))
+}
+
+/// A rename that waits up to 2 seconds for a file another program holds for a moment (a virus scan of the new exe).
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 8;
+    loop {
+        match std::fs::rename(from, to) {
+            // access denied, sharing violation, lock violation
+            Err(e) if tries > 0 && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                tries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            r => return r,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -213,6 +241,39 @@ mod tests {
         // PowerShell's ConvertTo-Json layout
         let info = "{\r\n    \"version\":  \"0.1.1\",\r\n    \"build\":  42,\r\n    \"sha256\":  \"ab\"\r\n}";
         assert_eq!(parse_info(info), Some(("0.1.1".to_string(), 42)));
+    }
+
+    #[test]
+    fn a_swap_waits_for_a_held_file_and_a_failed_one_leaves_the_old_exe() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = std::env::temp_dir().join(format!("kitten-swap-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let exe = d.join("kitten-assistant.exe");
+        let hold = |p: &Path| std::fs::OpenOptions::new().read(true).share_mode(1).open(p).unwrap();
+        let is = |p: &Path, want: &str| assert_eq!(std::fs::read_to_string(p).unwrap(), want);
+        std::fs::write(&exe, "old").unwrap();
+        std::fs::write(staged(&exe), "new").unwrap();
+        // the new exe is held the whole time: the old one is back in place
+        let held = hold(&staged(&exe));
+        assert!(swap_in_at(&exe).is_err());
+        is(&exe, "old");
+        // let go after half a second: the swap waits for it
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            drop(held);
+        });
+        swap_in_at(&exe).unwrap();
+        t.join().unwrap();
+        is(&exe, "new");
+        is(&exe.with_extension("exe.old"), "old");
+        // it doesn't start: undone, and the next try works
+        swap_back_at(&exe).unwrap();
+        is(&exe, "old");
+        is(&staged(&exe), "new");
+        swap_in_at(&exe).unwrap();
+        is(&exe, "new");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
