@@ -170,7 +170,8 @@ unsafe fn listen(pid: u32, app: &str) -> windows_core::Result<()> {
             },
         },
     };
-    let mut pv = PROPVARIANT::default();
+    // it only borrows `params`: dropping it would have Windows free memory on this stack
+    let mut pv = std::mem::ManuallyDrop::new(PROPVARIANT::default());
     {
         let inner = &mut *pv.Anonymous.Anonymous;
         inner.vt = VT_BLOB;
@@ -181,7 +182,7 @@ unsafe fn listen(pid: u32, app: &str) -> windows_core::Result<()> {
     }
     let done = Event::new()?;
     let handler: IActivateAudioInterfaceCompletionHandler = Activated(done.0 as isize).into();
-    let op = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&pv), &handler)?;
+    let op = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*pv), &handler)?;
     if !done.wait(5000) {
         return Err(windows_core::Error::new(windows_core::HRESULT(0x8000_000Au32 as i32), "audio activation timed out"));
     }

@@ -89,6 +89,13 @@ impl Tail {
         if len == self.pos || f.seek(SeekFrom::Start(self.pos)).is_err() {
             return Vec::new();
         }
+        if self.pos == 0 {
+            // the file may have been made after the watch began: its first two bytes tell how it is written
+            if len < 2 {
+                return Vec::new();
+            }
+            self.sniff();
+        }
         // at most 1 MB a call; a huge burst is skimmed through on the next calls
         let mut buf = Vec::new();
         let _ = f.by_ref().take((len - self.pos).min(1 << 20)).read_to_end(&mut buf);
@@ -174,6 +181,12 @@ mod tests {
         let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain("h\u{e9}llo 4/8\r\n".encode_utf16().flat_map(|u| u.to_le_bytes())).collect();
         std::fs::write(&p, utf16).unwrap();
         let mut t = Tail::new(p.clone(), true);
+        assert_eq!(t.read(), ["h\u{e9}llo 4/8"]);
+        // the same log, made after the watch began (as PowerShell's `>` does)
+        let late = dir.join("late.log");
+        let mut t = Tail::new(late.clone(), false);
+        assert!(t.read().is_empty());
+        std::fs::copy(&p, &late).unwrap();
         assert_eq!(t.read(), ["h\u{e9}llo 4/8"]);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(line_text("Building", true, Some("Compiling x")), "Building: Compiling x");

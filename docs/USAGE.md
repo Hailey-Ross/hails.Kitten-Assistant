@@ -798,7 +798,8 @@ none of them gets in the way of the status lines: a job's line always comes firs
 - **Water reminders**: the same every 60 minutes, with a sip and "Break: drink some water"
   (`remind_water=N`).
 - **Meeting heads-up**: 10 minutes before each meeting the kitten counts down to it and says
-  when it starts (`calendar_lead=N` for other minutes). Give it your calendar first:
+  when it starts (`calendar_lead=N` for other minutes). A meeting in another time zone comes at
+  the right time on your PC. Give it your calendar first:
 
   ```
   kitten-assistant calendar "https://calendar.google.com/calendar/ical/.../basic.ics"

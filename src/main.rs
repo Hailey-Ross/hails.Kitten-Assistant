@@ -2067,7 +2067,13 @@ mod win {
             let cal = setting("calendar").unwrap_or_default();
             if cal != self.calendar {
                 calendar::set(&cal);
-                self.calendar = cal;
+                // another calendar, or none: the old one's countdown goes, without its cheer
+                if !std::mem::replace(&mut self.calendar, cal).is_empty() {
+                    if self.meeting.take().is_some() {
+                        let _ = sessions::idle(&self.status, "meeting");
+                    }
+                    self.timers.remove("meeting");
+                }
             }
             if !self.calendar.is_empty() {
                 let lead = setting("calendar_lead").and_then(|v| v.parse::<f64>().ok()).filter(|m| *m > 0.0).unwrap_or(10.0);
