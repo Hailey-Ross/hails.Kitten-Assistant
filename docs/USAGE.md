@@ -304,7 +304,7 @@ When more than one script, tool or agent reports to the same kitten, give each o
 - `kitten-assistant status` prints the shown line first, then every other busy line with its
   name in brackets.
 - A line nobody has touched for 3 hours is treated as left over from a program that ended
-  without `idle`, and ignored.
+  without `idle`, and ignored. A line with an end time (`timer`, `--for`) stays until then.
 - Calls without `--session` keep using the status file itself, which counts as one more line.
 - A kitten from before sessions does not know `--session` and shows an "unknown option" message
   box: update it first.
@@ -818,9 +818,11 @@ none of them gets in the way of the status lines: a job's line always comes firs
   stopping its outputs and asks again every 5 seconds. It reads the port and any password from
   OBS's own settings (`%APPDATA%\obs-studio\plugin_config\obs-websocket\config.json`);
   `obs_port=` and `obs_password=` in the ini win over them. With OBS closed it tries again
-  every 10 seconds and the sign stays dark.
+  every 10 seconds and the sign stays dark. When the sign stays dark although OBS is live,
+  `%TEMP%\kitten-assistant.log` says why (a wrong password, OBS's WebSocket server off).
 - **Phone ping when away**: a question or a problem that has been the line for 5 minutes
   (`ping_after=N`) while nobody touched the PC for 5 minutes goes to your phone, once per line.
+  When the network is down for a moment, it tries again for a few minutes.
   Tell the kitten where to send first:
 
   ```

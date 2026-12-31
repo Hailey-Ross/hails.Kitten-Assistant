@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::scene::Mood;
 
-/// A session line nobody has touched for this long is left over from a program that ended without `idle`.
+/// A session line nobody has touched for this long is left over from a program that ended without `idle`. A line
+/// with an end time (a long timer) stays until then.
 pub const STALE_SECS: f64 = 3.0 * 3600.0;
 
 pub fn dir(status: &Path) -> PathBuf {
@@ -275,7 +276,7 @@ pub fn read_all(status: &Path, read: impl Fn(&Path) -> String, age: impl Fn(&Pat
                 continue;
             }
             let ((text, meta), a) = (split(&read(&p)), age(&p));
-            if live(&text, &meta) && a < STALE_SECS {
+            if live(&text, &meta) && (a < STALE_SECS || meta.until.is_some()) {
                 let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 lines.push(Line { name, text, age: a, meta });
             }
@@ -346,6 +347,9 @@ mod tests {
         let l = at(99.0).expect("on before its end time");
         assert_eq!((l.text.as_str(), l.meta.progress.map(|p| p.label)), ("Copying: photos", Some("3/10".into())));
         assert!(at(100.0).is_none(), "gone at its end time");
+        let old = |now| read_all(&status, read, |_| STALE_SECS + 1.0, now).into_iter().map(|l| l.name).collect::<Vec<_>>();
+        assert_eq!(old(99.0), ["three"], "a timer longer than the stale time keeps going");
+        assert!(old(100.0).is_empty());
         sweep(&status, 102.0);
         assert!(file(&status, "three").exists(), "a few seconds' grace");
         sweep(&status, 106.0);

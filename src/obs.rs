@@ -3,29 +3,58 @@
 //!
 //! One thread keeps one connection open: it asks for the stream and the recording state, then waits on OBS's
 //! output events, asking again every few seconds in case an event is missed. No OBS, or its server off: it tries
-//! again every 10 seconds and the sign stays dark. The port and the password come from OBS's own settings file
+//! again every 10 seconds and the sign stays dark; why goes to the log, once. Nobody asking (the sign unchecked, the
+//! kitten hidden): it lets go of OBS until someone does. The port and the password come from OBS's own settings file
 //! (`%APPDATA%\obs-studio\plugin_config\obs-websocket\config.json`); `obs_port=` and `obs_password=` in the
 //! kitten's ini win over it.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 static LIVE: AtomicBool = AtomicBool::new(false);
-static STARTED: OnceLock<()> = OnceLock::new();
+static STARTED: OnceLock<Instant> = OnceLock::new();
+/// When `live` was last asked, in seconds since STARTED.
+static ASKED: AtomicU64 = AtomicU64::new(0);
 
 /// OBS is streaming or recording right now. The first call starts the thread that watches it.
 pub fn live() -> bool {
-    STARTED.get_or_init(|| {
-        let _ = std::thread::Builder::new().name("obs".into()).spawn(|| loop {
-            let _ = watch();
-            LIVE.store(false, Ordering::Relaxed);
-            std::thread::sleep(Duration::from_secs(10));
-        });
+    let mut first = false;
+    let start = STARTED.get_or_init(|| {
+        first = true;
+        Instant::now()
     });
+    ASKED.store(start.elapsed().as_secs(), Ordering::Relaxed);
+    if first {
+        let _ = std::thread::Builder::new().name("obs".into()).spawn(run);
+    }
     LIVE.load(Ordering::Relaxed)
+}
+
+/// The kitten asks every 2 seconds while the sign is on.
+fn wanted() -> bool {
+    STARTED.get().is_some_and(|s| s.elapsed().as_secs().saturating_sub(ASKED.load(Ordering::Relaxed)) < 10)
+}
+
+fn run() {
+    let mut said = String::new();
+    loop {
+        while !wanted() {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        let r = watch(&mut said);
+        LIVE.store(false, Ordering::Relaxed);
+        if let Err(e) = r {
+            // the same reason once, not every 10 seconds
+            if e != said {
+                crate::log(&format!("on air sign: {e}"));
+                said = e;
+            }
+            std::thread::sleep(Duration::from_secs(10));
+        }
+    }
 }
 
 /// Port and password: the kitten's ini first, then OBS's own settings.
@@ -44,10 +73,11 @@ fn settings() -> (u16, Option<String>) {
     (port, password)
 }
 
-/// One connection, until OBS closes it or something fails.
-fn watch() -> Result<(), String> {
+/// One connection, until OBS closes it, something fails or nobody asks anymore (Ok). `said` is the last failure
+/// logged: a connection that works clears it.
+fn watch(said: &mut String) -> Result<(), String> {
     let (port, password) = settings();
-    let mut ws = Ws::connect(port)?;
+    let mut ws = Ws::connect(port).map_err(|e| format!("can't reach OBS on port {port} (closed, or its WebSocket server is off): {e}"))?;
     let hello = ws.recv()?;
     if field(&hello, "op") != Some("0") {
         return Err("no hello from OBS".into());
@@ -65,6 +95,7 @@ fn watch() -> Result<(), String> {
     if field(&ws.recv()?, "op") != Some("2") {
         return Err("OBS did not accept the kitten".into());
     }
+    said.clear();
     ws.stream.set_read_timeout(Some(Duration::from_secs(5))).map_err(|e| e.to_string())?;
     let (mut stream, mut record) = (false, false);
     loop {
@@ -73,6 +104,9 @@ fn watch() -> Result<(), String> {
         }
         // answers and events until five quiet seconds pass, then ask again
         loop {
+            if !wanted() {
+                return Ok(());
+            }
             let msg = match ws.recv() {
                 Ok(m) => m,
                 Err(e) if e == "timeout" => break,
@@ -186,7 +220,12 @@ impl Ws {
                 data.iter_mut().enumerate().for_each(|(i, b)| *b ^= mask[i % 4]);
             }
             match op {
-                8 => return Err("OBS closed the connection".into()),
+                // a code and OBS's reason, such as 4009 for a wrong password
+                8 => {
+                    let code = data.get(..2).map_or(0, |c| u16::from_be_bytes([c[0], c[1]]));
+                    let hint = if code == 4009 { ": wrong password (obs_password= in the ini)" } else { "" };
+                    return Err(format!("OBS closed the connection ({code} {}){hint}", String::from_utf8_lossy(data.get(2..).unwrap_or_default()).trim()));
+                }
                 9 => self.frame(10, &data)?,
                 10 => {}
                 _ => {

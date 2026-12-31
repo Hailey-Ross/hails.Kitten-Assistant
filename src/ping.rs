@@ -46,24 +46,73 @@ fn args(url: &str, title: &str, body: &str, urgent: bool) -> Vec<String> {
     a
 }
 
-/// Send one push now, on a thread of its own; a failure goes to the log. `ping test` waits on the handle for the
-/// result, the running kitten lets it go.
-pub fn send(url: &str, title: &str, body: &str, urgent: bool) -> std::thread::JoinHandle<Result<(), String>> {
+/// How long a ping that could not go out waits before each new try, in seconds: a short drop of the network is over by
+/// then.
+const RETRY: [u64; 3] = [20, 60, 180];
+
+/// Send one push now and wait for the result (`ping test`).
+pub fn send(url: &str, title: &str, body: &str, urgent: bool) -> Result<(), String> {
+    push(&args(url, title, body, urgent))
+}
+
+/// Send one push on a thread of its own, trying again when the network or the server is down for a moment.
+pub fn send_later(url: &str, title: &str, body: &str, urgent: bool) {
     let a = args(url, title, body, urgent);
-    std::thread::spawn(move || {
-        let refs: Vec<&str> = a.iter().map(String::as_str).collect();
-        // the URL holds the topic or the webhook's key: it stays out of the log
-        let r = crate::update::curl(&refs).map(|_| ()).map_err(|e| e.replace(refs.last().copied().unwrap_or_default(), "(the ping URL)"));
-        if let Err(e) = &r {
-            crate::log(&format!("phone ping: {e}"));
+    let started = std::thread::Builder::new().name("ping".into()).spawn(move || {
+        let _ = retried(&RETRY, || push(&a));
+    });
+    if let Err(e) = started {
+        crate::log(&format!("phone ping: {e}"));
+    }
+}
+
+fn push(a: &[String]) -> Result<(), String> {
+    let refs: Vec<&str> = a.iter().map(String::as_str).collect();
+    // the URL holds the topic or the webhook's key: it stays out of the log
+    let r = crate::update::curl(&refs).map(|_| ()).map_err(|e| e.replace(refs.last().copied().unwrap_or_default(), "(the ping URL)"));
+    if let Err(e) = &r {
+        crate::log(&format!("phone ping: {e}"));
+    }
+    r
+}
+
+/// Runs `go` until it works, fails for good or `waits` is used up.
+fn retried(waits: &[u64], mut go: impl FnMut() -> Result<(), String>) -> Result<(), String> {
+    for w in waits {
+        match go() {
+            Err(e) if passing(&e) => std::thread::sleep(std::time::Duration::from_secs(*w)),
+            r => return r,
         }
-        r
-    })
+    }
+    go()
+}
+
+/// Worth another try? Not when the server answered no (curl's exit 22: a wrong topic or webhook), except when it was
+/// busy (429) or broken (5xx).
+fn passing(e: &str) -> bool {
+    !e.contains("curl: (22)") || e.contains("error: 429") || e.contains("error: 5")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ping_is_tried_again_only_when_that_can_help() {
+        let run = |errors: &[&str]| {
+            let mut tries = 0;
+            let r = retried(&[0, 0, 0], || {
+                tries += 1;
+                errors.get(tries - 1).map_or(Ok(()), |e| Err(e.to_string()))
+            });
+            (r.is_ok(), tries)
+        };
+        let (offline, busy, gone) = ("curl: (6) Could not resolve host: ntfy.sh", "curl: (22) The requested URL returned error: 503", "curl: (22) The requested URL returned error: 404");
+        assert_eq!(run(&[]), (true, 1));
+        assert_eq!(run(&[offline, busy]), (true, 3));
+        assert_eq!(run(&[gone]), (false, 1), "a wrong webhook stays wrong");
+        assert_eq!(run(&[offline; 9]), (false, 4), "then it gives up");
+    }
 
     #[test]
     fn discord_gets_json_and_ntfy_gets_headers() {

@@ -63,7 +63,8 @@ agents work, and one agent's `idle` hides the other's work.
    `Waiting`, the newest of those), adds "+N more" for the others, and naps only when every
    session is idle. `idle` with a session removes just that line. `kitten-assistant status`
    prints every busy line, each with its `[name]`; a line without a name came from a call
-   that left the flag out. Lines untouched for 3 hours are dropped as left over. A kitten from
+   that left the flag out. Lines untouched for 3 hours are dropped as left over
+   (one with `--for` stays until its time is up). A kitten from
    before sessions answers `--session` with an "unknown option" message box: update it first
    (step 6), and leave the option out only if it cannot be updated.
 5. If the exe cannot be found and the user does not answer, carry on with the task without

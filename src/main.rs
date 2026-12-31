@@ -729,13 +729,12 @@ fn main() {
             }
             Some("test") => match win::setting("ping").filter(|u| ping::valid(u)) {
                 None => Err("no phone yet: kitten-assistant ping URL (an ntfy topic or a Discord webhook)".to_string()),
-                Some(url) => match ping::send(&url, "Kitten Assistant", "Test: the kitten can reach your phone", false).join() {
-                    Ok(Ok(())) => {
+                Some(url) => match ping::send(&url, "Kitten Assistant", "Test: the kitten can reach your phone", false) {
+                    Ok(()) => {
                         win::print("sent: check your phone");
                         Ok(())
                     }
-                    Ok(Err(e)) => Err(format!("ping test: {e}")),
-                    Err(_) => Err("ping test failed".to_string()),
+                    Err(e) => Err(format!("ping test: {e}")),
                 },
             },
             Some(url) if ping::valid(url) => {
@@ -2118,7 +2117,7 @@ mod win {
                     (true, false) => format!("[{}] {}", l.name, l.text),
                     (false, _) => if question { "Something is waiting for your answer".into() } else { "Something failed and needs a look".into() },
                 };
-                let _ = ping::send(&url, "Kitten Assistant", &body, question);
+                ping::send_later(&url, "Kitten Assistant", &body, question);
             }
         }
 
